@@ -1,13 +1,15 @@
 import { ArrowUpOutlined, DesktopOutlined, UserOutlined } from '@ant-design/icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Button, Input, Space, Spin, Tag, Typography } from 'antd'
+import { Alert, Button, Input, Space, Spin, Tag, Tooltip, Typography } from 'antd'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { useOutletContext, useSearchParams } from 'react-router-dom'
 
-import { api } from '@/api/client'
+import { api, isApiError } from '@/api/client'
 import type { ConversationDetail, MessageRead, QueryRouteRead, VerifyResultRead } from '@/client/types.gen'
 import AgentRetrievalDetails from '@/components/AgentRetrievalDetails'
 import CitationList from '@/components/CitationList'
+import { useAuthStore } from '@/stores/authStore'
+import { forgetConversation, getLastConversation, rememberConversation } from '@/utils/sessionNavigation'
 import { useChatStore } from '@/stores/chatStore'
 import { conversationListKey, historyKey } from '@/api/chatQueries'
 
@@ -125,7 +127,14 @@ function AnswerTrace({ traceId, traceUrl }: {
 export function ChatPage() {
   const { question, setQuestion } = useOutletContext<WorkspaceOutletContext>()
   const [searchParams, setSearchParams] = useSearchParams()
-  const conversationId = searchParams.get('conversation') ?? ''
+  const account = useAuthStore((state) => state.account)
+  const accountId = account?.user.id ?? ''
+  const tags = account?.permission_tags ?? []
+  const searchScope = account?.is_admin || tags.includes('*')
+    ? '全部已就绪文档'
+    : tags.length ? `无标签文档及匹配标签的文档（${tags.join('、')}）` : '仅无标签文档'
+  const explicitId = searchParams.get('conversation')
+  const conversationId = explicitId ?? getLastConversation(localStorage, accountId) ?? ''
   const deleting = useChatStore((state) => Boolean(conversationId && state.deletingId === conversationId))
   const turns = useChatStore((state) => state.turns[conversationId])
   const pending = turns?.some((turn) => turn.pending) ?? false
@@ -141,7 +150,21 @@ export function ChatPage() {
     enabled: Boolean(conversationId),
     refetchOnMount: 'always',
   })
-  const saved = history.data?.messages ?? []
+  const unavailable = isApiError(history.error) && (history.error.status === 404 || history.error.status === 403)
+  const saved = unavailable ? [] : history.data?.messages ?? []
+  const verifiedId = !unavailable && history.data?.conversation.id
+
+  useEffect(() => {
+    if (verifiedId && verifiedId === conversationId) {
+      rememberConversation(localStorage, accountId, verifiedId)
+      if (!explicitId) setSearchParams({ conversation: verifiedId }, { replace: true })
+    }
+    if (unavailable && conversationId) {
+      forgetConversation(localStorage, accountId, conversationId)
+      const fallback = getLastConversation(localStorage, accountId)
+      setSearchParams(fallback ? { conversation: fallback } : { conversation: '' }, { replace: true })
+    }
+  }, [accountId, conversationId, explicitId, verifiedId, unavailable, setSearchParams])
   const savedIds = new Set(saved.map(({ id }) => id))
   const contextByAnswer = new Map(turns?.map(({ answerId, contextSufficient }) => [answerId, contextSufficient]))
 
@@ -156,7 +179,7 @@ export function ChatPage() {
 
   const handleAsk = async () => {
     const text = question.trim()
-    if (!text || creating || pending || deleting || (conversationId && !history.data)) return
+    if (!text || creating || pending || deleting || (conversationId && !verifiedId)) return
 
     let id = conversationId
     if (!id) {
@@ -171,9 +194,11 @@ export function ChatPage() {
         return
       }
     }
+    if (useAuthStore.getState().account?.user.id !== accountId) return
     setQuestion('')
     followLatest.current = true
     await useChatStore.getState().send(id, text)
+    if (useAuthStore.getState().account?.user.id !== accountId) return
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: historyKey(id) }),
       queryClient.invalidateQueries({ queryKey: conversationListKey }),
@@ -268,10 +293,13 @@ export function ChatPage() {
           variant="borderless"
         />
         <div className="kb-composer-foot">
-          <span>Enter 发送 · Shift + Enter 换行</span>
+          <Space size={8} wrap>
+            <span>Enter 发送 · Shift + Enter 换行</span>
+            <Tooltip title={searchScope}><span tabIndex={0} aria-label={`检索范围：${searchScope}`}>按文档权限检索</span></Tooltip>
+          </Space>
           <Button
             className="kb-send-button"
-            disabled={!question.trim() || pending || deleting || Boolean(conversationId && !history.data)}
+            disabled={!question.trim() || pending || deleting || Boolean(conversationId && !verifiedId)}
             loading={creating}
             onClick={handleAsk}
             type="primary"

@@ -8,11 +8,14 @@ import { conversationListKey, historyKey } from '@/api/chatQueries'
 import { api } from '@/api/client'
 import type { ConversationPage } from '@/client/types.gen'
 import { ROUTE_PATHS } from '@/routes/paths'
+import { useAuthStore } from '@/stores/authStore'
+import { forgetConversation } from '@/utils/sessionNavigation'
 import { useChatStore } from '@/stores/chatStore'
 
 export default function ConversationSidebar({
   onSelect,
 }: { onSelect: () => void }) {
+  const accountId = useAuthStore((state) => state.account?.user.id ?? '')
   const location = useLocation()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -41,6 +44,7 @@ export default function ConversationSidebar({
   async function remove(id: string) {
     try {
       if (!await useChatStore.getState().deleteConversation(id)) return
+      forgetConversation(localStorage, accountId, id)
       // 确认期间仍可切换会话，按删除完成时的 URL 判断是否需要跳转。
       const current = new URL(window.location.href)
       if (current.pathname === ROUTE_PATHS.chat && current.searchParams.get('conversation') === id) {

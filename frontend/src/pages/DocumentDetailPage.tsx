@@ -1,16 +1,21 @@
-import { DeleteOutlined, DownloadOutlined, ExportOutlined, ReloadOutlined } from '@ant-design/icons'
+import { DeleteOutlined, ExportOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, App, Button, Card, Descriptions, Empty, Flex, Modal, Popconfirm, Space, Spin, Table, Tag, Tooltip, Typography } from 'antd'
+import { Alert, App, Button, Card, Descriptions, Empty, Flex, Form, Modal, Popconfirm, Space, Spin, Table, Tag, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { useState } from 'react'
 import { generatePath, Link, useNavigate, useParams } from 'react-router-dom'
 
-import { api } from '@/api/client'
+import { useRolePermissionTags } from '@/api/accessManagement'
+import { api, isApiError } from '@/api/client'
 import type { ChunkDetailResponse, ChunkListItemResponse, ChunkListResponse, ChunkStatsResponse, DocumentResponse, DocumentStatus } from '@/client/types.gen'
 import StageHead from '@/components/StageHead'
+import DocumentPermissionSelect from '@/components/DocumentPermissionSelect'
+import { PermissionTags } from '@/components/PermissionTags'
+import { selectIsAdmin, useAuthStore } from '@/stores/authStore'
+import DocumentDownloadButton from '@/components/DocumentDownloadButton'
 import DocumentPreview from '@/components/DocumentPreview'
 import MarkdownComponents from '@/components/MarkdownComponents'
-import { canPreviewInline, getDocumentDownloadUrl, isMarkdownDocument } from '@/utils/documentFile'
+import { canPreviewInline, isMarkdownDocument } from '@/utils/documentFile'
 import { ROUTE_PATHS } from '@/routes/paths'
 import { getDocumentStatusInfo, isTerminalStatus } from '@/utils/documentStatus'
 
@@ -30,6 +35,10 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
   const { message } = App.useApp()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const admin = useAuthStore(selectIsAdmin)
+  const [editingTags, setEditingTags] = useState(false)
+  const roleTags = useRolePermissionTags(admin && editingTags)
+  const [tags, setTags] = useState<string[]>([])
   const [chunkPage, setChunkPage] = useState(1)
   const [selectedChunkId, setSelectedChunkId] = useState<string | null>(null)
   const documentPath = `/documents/${encodeURIComponent(documentId)}`
@@ -42,7 +51,8 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
       ? false : 2_000,
     staleTime: 0,
   })
-  const document = documentQuery.data
+  const denied = isApiError(documentQuery.error) && [403, 404].includes(documentQuery.error.status ?? 0)
+  const document = denied ? undefined : documentQuery.data
   const isReady = documentQuery.isSuccess && document?.status === 'ready'
   const canDelete = document !== undefined && DELETEABLE_STATUSES.has(document.status)
 
@@ -96,6 +106,15 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
       await queryClient.invalidateQueries({ queryKey: ['documents'], refetchType: 'all' })
     },
   })
+  const tagMutation = useMutation({
+    mutationFn: (permission_tags: string[]) => api.patch<DocumentResponse>(`${documentPath}/permission-tags`, { permission_tags }),
+    onSuccess: (updated) => {
+      setEditingTags(false)
+      message.success('权限标签已更新')
+      queryClient.setQueryData(['documents', 'detail', documentId], updated)
+      void queryClient.invalidateQueries({ queryKey: ['documents'] })
+    },
+  })
   const busy = retryMutation.isPending || deleteMutation.isPending
   const statusInfo = getDocumentStatusInfo(document?.status)
   const previewSupported = canPreviewInline(document?.mime_type)
@@ -122,8 +141,7 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
         <Flex justify="space-between" wrap gap="middle">
           <Link to={ROUTE_PATHS.documents}>返回文档列表</Link>
           <Space wrap>
-            <Button icon={<DownloadOutlined />} disabled={!document}
-              href={document ? getDocumentDownloadUrl(documentId) : undefined}>下载原文件</Button>
+            {document && <DocumentDownloadButton document={document} />}
             <Tooltip title={previewSupported ? '在新窗口中预览文档' : '该类型不支持在线预览，请下载查看'}>
               <span>
                 <Button icon={<ExportOutlined />} disabled={!document || !previewSupported}
@@ -131,11 +149,11 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
                   target="_blank" rel="noopener noreferrer">新窗口打开</Button>
               </span>
             </Tooltip>
-            {document?.status === 'failed' && (
+            {admin && document?.status === 'failed' && (
               <Button icon={<ReloadOutlined />} loading={retryMutation.isPending} disabled={busy}
                 onClick={() => retryMutation.mutate()}>重试解析</Button>
             )}
-            <Popconfirm title="确认删除此文档？"
+            {admin && <Popconfirm title="确认删除此文档？"
               description="将永久删除文档及分块，同时尝试删除 COS 中的原文件，此操作无法撤销。"
               okText="确认删除" cancelText="取消" okButtonProps={{ danger: true }}
               disabled={!canDelete || busy} onConfirm={() => deleteMutation.mutate()}>
@@ -143,7 +161,7 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
                 <span><Button danger icon={<DeleteOutlined />} disabled={!canDelete || busy}
                   loading={deleteMutation.isPending}>删除</Button></span>
               </Tooltip>
-            </Popconfirm>
+            </Popconfirm>}
             <Button icon={<ReloadOutlined />} loading={documentQuery.isFetching}
               onClick={() => { void queryClient.invalidateQueries({ queryKey: ['documents'], refetchType: 'all' }) }}>刷新</Button>
           </Space>
@@ -158,6 +176,11 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
                 { key: 'mime', label: 'MIME 类型', children: document.mime_type },
                 { key: 'size', label: '文件大小', children: `${document.size.toLocaleString('zh-CN')} 字节` },
                 { key: 'status', label: '处理状态', children: <Tag color={statusInfo.color}>{statusInfo.text}</Tag> },
+                { key: 'permissions', label: '权限标签', children: <Space wrap>
+                  <PermissionTags tags={document.permission_tags} />
+                  {admin && <Button size="small" type="link"
+                    onClick={() => { setTags(document.permission_tags ?? []); setEditingTags(true) }}>编辑标签</Button>}
+                </Space> },
                 { key: 'chunks', label: '分块总数', children: isReady && chunksQuery.isSuccess ? chunksQuery.data.total : '—' },
                 { key: 'created', label: '上传时间', children: new Date(document.created_at).toLocaleString('zh-CN') },
                 { key: 'updated', label: '更新时间', children: new Date(document.updated_at).toLocaleString('zh-CN') },
@@ -173,7 +196,7 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
           <Flex vertical gap="middle">
             <Alert showIcon type={document?.status === 'failed' ? 'error' : isReady ? 'success' : 'info'}
               title={isReady ? '文档处理完成，可以查看分块'
-                : document?.status === 'failed' ? '文档处理失败，请先重试解析' : '文档处理中，就绪后自动加载分块'}
+                : document?.status === 'failed' ? admin ? '文档处理失败，请先重试解析' : '文档处理失败' : '文档处理中，就绪后自动加载分块'}
               description="分块没有独立处理状态，本区域展示所属文档的处理状态。" />
             {isReady && (
               <Spin spinning={chunkStatsQuery.isFetching}>
@@ -203,6 +226,16 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
           </Flex>
         </Card>
       </Flex>
+      {admin && <Modal title="编辑权限标签" open={editingTags} onCancel={() => setEditingTags(false)}
+        okText="保存" okButtonProps={{ disabled: !roleTags.isSuccess }} confirmLoading={tagMutation.isPending}
+        onOk={() => { if (roleTags.isSuccess && !tagMutation.isPending) tagMutation.mutate(tags) }}
+        cancelButtonProps={{ disabled: tagMutation.isPending }} closable={!tagMutation.isPending}
+        mask={{ closable: !tagMutation.isPending }} keyboard={!tagMutation.isPending}>
+        <Form layout="vertical" disabled={tagMutation.isPending}>
+          <DocumentPermissionSelect id="edit-permission-tags" roles={roleTags}
+              value={tags} onChange={setTags} disabled={tagMutation.isPending} />
+        </Form>
+      </Modal>}
       <Modal title={chunkDetail ? `分块 #${chunkDetail.chunk_index + 1}` : '分块详情'}
         open={selectedChunkId !== null && isReady} onCancel={() => setSelectedChunkId(null)}
         footer={null} width={900}>

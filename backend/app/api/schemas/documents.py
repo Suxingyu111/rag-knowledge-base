@@ -22,6 +22,10 @@ class DocumentResponse(BaseModel):
     size: int = Field(ge=0, description="文件字节数")
     status: DocumentStatus
     error_message: str | None
+    # 空数组视为"公开"；非空数组与用户有效权限标签做重叠匹配
+    permission_tags: list[str] = Field(default_factory=list)
+    # 上传者 user_id；用户被硬删后置 None
+    created_by: UUID | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -99,3 +103,9 @@ class ChunkStatsResponse(BaseModel):
     avg: float | None = Field(ge=0)
     min: int | None = Field(ge=0)
     max: int | None = Field(ge=0)
+
+
+class DocumentPermissionTagsUpdate(BaseModel):
+    """admin 改文档可见性标签的请求体。"""
+
+    permission_tags: list[str]

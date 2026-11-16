@@ -4,11 +4,35 @@ from collections.abc import Sequence
 from typing import TypedDict
 from uuid import UUID
 
-from sqlalchemy import delete, func, literal_column, select
+from sqlalchemy import delete, func, literal_column, select, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.models import DocumentChunk, Document
+
+
+# 通配权限标签：admin 角色持有，含义"无视权限过滤"
+WILDCARD_PERMISSION_TAG = "*"
+
+def _permission_where(permission_tags: list[str] | None) -> ColumnElement[bool] | None:
+    """
+    构造文档可见性 WHERE 条件。
+
+    - None：调用方(评测 / 启动期种子)显示不限制
+    - 含 "*"：admin 通配，不加条件
+    - 其他：'空权限标签视为公开' OR '数组重叠'
+
+    返回 None 表示不附加任何额外 WHERE；非 None 时由调用方 .where() 拼上。
+    """
+    if permission_tags is None:
+        return None
+    if WILDCARD_PERMISSION_TAG in permission_tags:
+        return None
+    return or_(
+        func.cardinality(Document.permission_tags) == 0,
+        Document.permission_tags.op("&&")(permission_tags),
+    )
 
 
 class ChunkStats(TypedDict):
@@ -152,12 +176,21 @@ class ChunkRepository:
             self,
             query_embedding: list[float],
             top_k: int,
+            *,
+            permission_tags: list[str] | None = None
     ) -> list[tuple[DocumentChunk, float]]:
         distance = DocumentChunk.embedding.cosine_distance(query_embedding)
+        conditions: list[ColumnElement[bool]] = [
+            Document.status == "ready",
+        ]
+        perm_where = _permission_where(permission_tags)
+        if perm_where is not None:
+            conditions.append(perm_where)
+
         stmt = (
             select(DocumentChunk, distance.label("distance"))
             .join(Document, Document.id == DocumentChunk.document_id)
-            .where(Document.status == "ready")
+            .where(*conditions)
             .order_by(distance.asc())
             .limit(top_k)
             .options(selectinload(DocumentChunk.document))
@@ -170,6 +203,8 @@ class ChunkRepository:
             self,
             query: str,
             top_k: int,
+            *,
+            permission_tags: list[str] | None = None,
     ) -> list[tuple[DocumentChunk, float]]:
         """中文全文检索 Top-K:plainto_tsquery + ts_rank。
 
@@ -181,13 +216,18 @@ class ChunkRepository:
         """
         tsquery = func.plainto_tsquery(literal_column("'chinese_zh'::regconfig"), query)
         rank_expr = func.ts_rank(DocumentChunk.content_tsv, tsquery)
+        conditions: list[ColumnElement[bool]] = [
+            Document.status == "ready",
+            DocumentChunk.content_tsv.op("@@")(tsquery),
+        ]
+        perm_where = _permission_where(permission_tags)
+        if perm_where is not None:
+            conditions.append(perm_where)
+
         stmt = (
             select(DocumentChunk, rank_expr.label("rank"))
             .join(Document, Document.id == DocumentChunk.document_id)
-            .where(
-                Document.status == "ready",
-                DocumentChunk.content_tsv.op("@@")(tsquery),
-            )
+            .where(*conditions)
             .order_by(rank_expr.desc())
             .limit(top_k)
             .options(selectinload(DocumentChunk.document))

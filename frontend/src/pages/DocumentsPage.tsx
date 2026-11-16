@@ -1,12 +1,16 @@
 import { DeleteOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, App, Button, Card, Empty, Flex, Popconfirm, Space, Table, Tag, Tooltip, Typography, Upload } from 'antd'
+import { Alert, App, Button, Card, Empty, Flex, Form, Modal, Popconfirm, Space, Table, Tag, Tooltip, Typography, Upload } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { useState } from 'react'
 import { generatePath, Link } from 'react-router-dom'
 
+import { useRolePermissionTags } from '@/api/accessManagement'
 import { api } from '@/api/client'
 import type { DocumentListResponse, DocumentResponse, DocumentStatus, DocumentStatusResponse } from '@/client/types.gen'
+import DocumentPermissionSelect from '@/components/DocumentPermissionSelect'
+import { PermissionTags } from '@/components/PermissionTags'
+import { selectIsAdmin, useAuthStore } from '@/stores/authStore'
 import StageHead from '@/components/StageHead'
 import { ROUTE_PATHS } from '@/routes/paths'
 import { getDocumentStatusInfo, isTerminalStatus } from '@/utils/documentStatus'
@@ -39,6 +43,17 @@ export function DocumentsPage() {
   const { message } = App.useApp()
   const queryClient = useQueryClient()
   const [page, setPage] = useState(1)
+  const [uploadOpen, setUploadOpen] = useState(false)
+  const [file, setFile] = useState<File | null>(null)
+  const [tags, setTags] = useState<string[]>([])
+  const admin = useAuthStore(selectIsAdmin)
+  const roleTags = useRolePermissionTags(admin && uploadOpen)
+
+  function closeUpload() {
+    setUploadOpen(false)
+    setFile(null)
+    setTags([])
+  }
   const listQuery = useQuery({
     queryKey: [...DOCUMENTS_KEY, page],
     queryFn: ({ signal }) => api.get<DocumentListResponse>('/documents', {
@@ -74,9 +89,12 @@ export function DocumentsPage() {
   }
 
   const uploadMutation = useMutation({
-    mutationFn: (file: File) => api.documents.upload(file),
-    onSuccess: async (document, file) => {
-      if (document.name !== file.name || documents.some((item) => item.id === document.id)) {
+    mutationFn: ({ file, tags }: { file: File; tags: string[] }) => api.documents.upload(file, tags),
+    onSuccess: async (document, { file, tags }) => {
+      closeUpload()
+      if ([...tags].sort().join('\0') !== [...(document.permission_tags ?? [])].sort().join('\0')) {
+        message.warning('检测到相同文件，保留已有文档的标签。可在文档详情中修改。')
+      } else if (document.name !== file.name || documents.some((item) => item.id === document.id)) {
         message.info(`相同内容已存在，复用文档「${document.name}」，不会新增记录`)
       } else {
         message.success(`文档已接收：${document.name}（相同内容自动去重）`)
@@ -179,6 +197,12 @@ export function DocumentsPage() {
       },
     },
     {
+      title: '权限标签',
+      key: 'permission-tags',
+      width: 200,
+      render: (_, record) => <PermissionTags tags={record.permission_tags} />,
+    },
+    {
       title: '上传时间',
       dataIndex: 'created_at',
       width: 190,
@@ -248,36 +272,31 @@ export function DocumentsPage() {
       <StageHead
         eyebrow="DOCUMENTS"
         headline="文档管理"
-        description="上传资料，查看处理进度，管理已入库或处理失败的文档。"
+        description={admin ? '上传资料、设置权限标签和查看处理进度。' : '浏览有权访问的文档和分块。'}
       />
 
       <Flex vertical gap="large">
-        <Flex wrap gap="middle" align="center" justify="space-between">
-          <Upload
-            accept=".pdf,.docx,.md,.markdown,.txt,.html,.htm"
-            multiple={false}
-            showUploadList={false}
-            disabled={uploadMutation.isPending}
-            customRequest={({ file, onSuccess, onError }) => {
-              // 未配置文件转换，Upload 传入的是用户选择的 File。
-              uploadMutation.mutate(file as File, {
-                onSuccess: (document) => onSuccess?.(document),
-                // SDK 已通过全局拦截器提示，此处只同步 Upload 的失败状态。
-                onError: (error) => onError?.(error),
-              })
-            }}
-          >
-            <Button
-              type="primary"
-              icon={<UploadOutlined />}
-              loading={uploadMutation.isPending}
-              disabled={uploadMutation.isPending}
-            >
-              {uploadMutation.isPending ? '正在上传' : '上传文档'}
-            </Button>
-          </Upload>
-          <span>支持 PDF、DOCX、Markdown、TXT、HTML，每次上传一个文件</span>
-        </Flex>
+        {admin && <div><Button type="primary" icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>上传文档</Button></div>}
+        {admin && <Modal
+          title="上传文档" open={uploadOpen} onCancel={closeUpload} okText="上传"
+          confirmLoading={uploadMutation.isPending} okButtonProps={{ disabled: !file || !roleTags.isSuccess }}
+          cancelButtonProps={{ disabled: uploadMutation.isPending }} closable={!uploadMutation.isPending}
+          mask={{ closable: !uploadMutation.isPending }} keyboard={!uploadMutation.isPending}
+          onOk={() => { if (file && roleTags.isSuccess && !uploadMutation.isPending) uploadMutation.mutate({ file, tags }) }}
+        >
+          <Form layout="vertical" disabled={uploadMutation.isPending}>
+            <Form.Item label="文档文件" required extra="支持 PDF、DOCX、Markdown、TXT、HTML">
+              <Upload accept=".pdf,.docx,.md,.markdown,.txt,.html,.htm" maxCount={1}
+                beforeUpload={(selected) => { setFile(selected); return false }}
+                onRemove={() => { setFile(null) }} showUploadList={Boolean(file)}
+                fileList={file ? [{ uid: 'selected', name: file.name }] : []}>
+                <Button icon={<UploadOutlined />}>选择文件</Button>
+              </Upload>
+            </Form.Item>
+            <DocumentPermissionSelect id="upload-permission-tags" roles={roleTags}
+              value={tags} onChange={setTags} disabled={uploadMutation.isPending} />
+          </Form>
+        </Modal>}
 
         {listQuery.isError && (
           <Alert
@@ -313,15 +332,15 @@ export function DocumentsPage() {
         >
           <Table<DocumentResponse>
             rowKey="id"
-            columns={columns}
+            columns={admin ? columns : columns.filter((column) => column.key !== 'actions')}
             dataSource={rows}
             loading={listQuery.isFetching}
-            scroll={{ x: 1400 }}
+            scroll={{ x: admin ? 1600 : 1400 }}
             locale={{
               emptyText: (
                 <Empty
                   image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description={listQuery.isError ? '暂时无法获取文档，请刷新重试' : '暂无文档，点击上方按钮上传资料'}
+                  description={listQuery.isError ? '暂时无法获取文档，请刷新重试' : admin ? '暂无文档，点击上方按钮上传资料' : '暂无可访问的文档'}
                 />
               ),
             }}
@@ -337,7 +356,7 @@ export function DocumentsPage() {
         </Card>
 
         <p className="kb-stage-note">
-          处理中的文档每 2 秒自动更新状态；解析失败后可重试，失败原因展示在状态下方，点击文档名称可进入详情页。
+          处理中的文档会自动更新状态，点击文档名称可进入详情页。
         </p>
       </Flex>
     </section>

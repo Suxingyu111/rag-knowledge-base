@@ -43,6 +43,7 @@
  * 在下方新增对应业务域的包装方法，复用 {@link ApiCallOptions} 即可。
  */
 import { client } from '../client/client.gen'
+import { expireSession, useAuthStore } from '@/stores/authStore'
 import {
   healthCheck,
   healthCheckCos,
@@ -51,6 +52,7 @@ import {
   retryDocument,
   deleteDocument,
   getDocumentContent,
+  getDocumentPreview,
 } from '../client/sdk.gen'
 import type {
   ComponentHealthResponse,
@@ -122,6 +124,23 @@ client.setConfig({
   headers: {
     Accept: 'application/json',
   },
+})
+
+const apiOrigin = new URL(API_BASE_URL || window.location.origin, window.location.origin).origin
+
+client.interceptors.request.use((request) => {
+  const url = new URL(request.url)
+  const token = useAuthStore.getState().token
+  if (token && url.origin === apiOrigin && url.pathname.startsWith(`${API_PREFIX}/`)
+      && url.pathname !== '/api/auth/login') {
+    request.headers.set('Authorization', `Bearer ${token}`)
+  }
+  return request
+})
+
+client.interceptors.response.use((response, request) => {
+  if (response.status === 401 && !response.redirected) expireSession(request.headers.get('Authorization'))
+  return response
 })
 
 // 安装统一错误拦截器；内部按 WeakSet 去重，重复调用无副作用。
@@ -297,6 +316,24 @@ export const api = {
       })
       return data
     },
+    async readPreview(documentId: string, options: ApiCallOptions = {}): Promise<Blob> {
+      const { data } = await getDocumentPreview({
+        ...toSdkOptions(options),
+        path: { document_id: documentId },
+        parseAs: 'blob',
+      })
+      return data as Blob
+    },
+    async download(documentId: string): Promise<Blob> {
+      return client.get<Blob, unknown, true, 'data'>({
+        ...toSdkOptions({ timeoutMs: 0, silent: true }),
+        url: resolveApiPath(`/documents/${encodeURIComponent(documentId)}/file`),
+        query: { disposition: 1 },
+        credentials: 'omit',
+        parseAs: 'blob',
+        responseStyle: 'data',
+      })
+    },
     async retry(documentId: string): Promise<DocumentResponse> {
       const { data } = await retryDocument({
         ...toSdkOptions(),
@@ -310,10 +347,10 @@ export const api = {
         path: { document_id: documentId },
       })
     },
-    async upload(file: File): Promise<DocumentResponse> {
+    async upload(file: File, permissionTags: string[]): Promise<DocumentResponse> {
       const { data } = await uploadDocument({
         ...toSdkOptions({ timeoutMs: 0 }),
-        body: { file },
+        body: { file, permission_tags: JSON.stringify(permissionTags) },
       })
       return data
     },

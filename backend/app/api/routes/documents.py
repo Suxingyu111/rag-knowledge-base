@@ -1,9 +1,10 @@
 """文档主操作与分块查询接口；业务规则、事务与入库调度由 Service 管理。"""
 
+import json
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Query, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Query, Response, UploadFile, Form
 from fastapi.responses import PlainTextResponse, RedirectResponse
 
 from app.api.deps import DbSession
@@ -18,6 +19,10 @@ from app.api.schemas.documents import (
 )
 from app.db.models import DocumentStatus
 from app.services.document_service import DocumentService
+from app.api.deps import CurrentUser, CurrentAdmin
+from app.services.permission_service import compute_user_permission_tags
+from app.core.exceptions import BadRequestError
+from app.api.schemas.documents import DocumentPermissionTagsUpdate
 
 router = APIRouter(prefix="/documents", tags=["文档"])
 
@@ -38,11 +43,25 @@ DocumentServiceDep = Annotated[DocumentService, Depends(get_document_service)]
     summary="上传文档",
 )
 async def upload_document(
+    admin: CurrentAdmin,
     service: DocumentServiceDep,
     background_tasks: BackgroundTasks,
     file: Annotated[UploadFile, File(description="PDF、DOCX、Markdown、TXT 或 HTML 文件")],
+    permission_tags: str | None = Form(
+        default=None,
+        description='JSON 字符串数组，例如 ["hr"]。不传或传 [] 时对已登录用户可见'
+    )
 ) -> DocumentResponse:
-    document = await service.upload(file, background_tasks)
+    tags: list[str] = []
+    if permission_tags is not None:
+        try:
+            parsed = json.loads(permission_tags)
+        except json.JSONDecodeError as exc:
+            raise BadRequestError("permission_tags 必须是 JSON 字符串数组") from exc
+        if not isinstance(parsed, list) or any(not isinstance(tag, str) or not tag.strip() for tag in parsed):
+            raise BadRequestError("permission_tags 必须是由非空字符串组成的 JSON 数组")
+        tags = parsed
+    document = await service.upload(file, background_tasks, created_by=admin.id, permission_tags=tags)
     return DocumentResponse.model_validate(document)
 
 
@@ -53,13 +72,15 @@ async def upload_document(
     summary="分页查询文档",
 )
 async def list_documents(
+    user: CurrentUser,
     service: DocumentServiceDep,
     status: Annotated[DocumentStatus | None, Query(description="文档处理状态")] = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> DocumentListResponse:
-    documents = await service.list_documents(status=status, offset=offset, limit=limit)
-    total = await service.count_documents(status=status)
+    documents, total = await service.list_documents(
+        status=status, offset=offset, limit=limit, permission_tags=compute_user_permission_tags(user),
+    )
     return DocumentListResponse(
         items=[DocumentResponse.model_validate(document) for document in documents],
         total=total,
@@ -74,8 +95,12 @@ async def list_documents(
     operation_id="getDocument",
     summary="查询文档详情",
 )
-async def get_document(document_id: UUID, service: DocumentServiceDep) -> DocumentResponse:
-    return DocumentResponse.model_validate(await service.get_document(document_id))
+async def get_document(
+    user: CurrentUser,
+    document_id: UUID,
+    service: DocumentServiceDep
+) -> DocumentResponse:
+    return DocumentResponse.model_validate(await service.get_document(document_id=document_id, permission_tags=compute_user_permission_tags(user)))
 
 
 @router.get(
@@ -85,10 +110,11 @@ async def get_document(document_id: UUID, service: DocumentServiceDep) -> Docume
     summary="查询文档处理状态",
 )
 async def get_document_status(
+    user: CurrentUser,
     document_id: UUID,
     service: DocumentServiceDep,
 ) -> DocumentStatusResponse:
-    return DocumentStatusResponse.model_validate(await service.get_document(document_id))
+    return DocumentStatusResponse.model_validate(await service.get_document(document_id, permission_tags=compute_user_permission_tags(user)))
 
 
 @router.get(
@@ -99,10 +125,11 @@ async def get_document_status(
     responses={200: {"content": {"application/pdf": {}, "text/html": {}}}},
 )
 async def get_document_preview(
+    user: CurrentUser,
     document_id: UUID,
     service: DocumentServiceDep,
 ) -> Response:
-    content, mime_type = await service.get_preview_content(document_id)
+    content, mime_type = await service.get_preview_content(document_id, permission_tags=compute_user_permission_tags(user))
     headers = {
         "Content-Disposition": "inline",
         "Cache-Control": "no-store",
@@ -124,10 +151,11 @@ async def get_document_preview(
     summary="读取 TXT 或 Markdown 原文",
 )
 async def get_document_content(
+    user: CurrentUser,
     document_id: UUID,
     service: DocumentServiceDep,
 ) -> PlainTextResponse:
-    content = await service.get_text_content(document_id)
+    content = await service.get_text_content(document_id, permission_tags=compute_user_permission_tags(user))
     return PlainTextResponse(
         content,
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
@@ -148,11 +176,16 @@ async def get_document_content(
     },
 )
 async def get_document_file(
+    user: CurrentUser,
     document_id: UUID,
     service: DocumentServiceDep,
     disposition: Annotated[int, Query(ge=0, le=1, description="0 尝试内联预览，1 强制下载")] = 0,
 ) -> RedirectResponse:
-    url = await service.get_file_url(document_id, disposition=disposition)
+    url = await service.get_file_url(
+        document_id,
+        disposition=disposition,
+        permission_tags=compute_user_permission_tags(user),
+    )
     return RedirectResponse(url, status_code=307, headers={"Cache-Control": "no-store"})
 
 
@@ -162,8 +195,12 @@ async def get_document_file(
     operation_id="deleteDocument",
     summary="删除文档",
 )
-async def delete_document(document_id: UUID, service: DocumentServiceDep) -> Response:
-    await service.delete_document(document_id)
+async def delete_document(
+    admin: CurrentAdmin,
+    document_id: UUID,
+    service: DocumentServiceDep
+) -> Response:
+    await service.delete_document(document_id, admin.id)
     return Response(status_code=204)
 
 
@@ -175,11 +212,12 @@ async def delete_document(document_id: UUID, service: DocumentServiceDep) -> Res
     summary="重试失败文档",
 )
 async def retry_document(
+    admin: CurrentAdmin,
     document_id: UUID,
     service: DocumentServiceDep,
     background_tasks: BackgroundTasks,
 ) -> DocumentResponse:
-    return DocumentResponse.model_validate(await service.retry(document_id, background_tasks))
+    return DocumentResponse.model_validate(await service.retry(document_id, background_tasks, admin.id))
 
 
 @router.get(
@@ -189,13 +227,14 @@ async def retry_document(
     summary="分页查询文档分块",
 )
 async def list_document_chunks(
+    user: CurrentUser,
     document_id: UUID,
     service: DocumentServiceDep,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> ChunkListResponse:
-    chunks = await service.list_chunks(document_id, offset=offset, limit=limit)
-    total = await service.count_chunks(document_id)
+    chunks = await service.list_chunks(document_id, offset=offset, limit=limit, permission_tags=compute_user_permission_tags(user))
+    total = await service.count_chunks(document_id, permission_tags=compute_user_permission_tags(user))
     return ChunkListResponse(
         items=[ChunkListItemResponse.model_validate(chunk) for chunk in chunks],
         total=total,
@@ -211,10 +250,11 @@ async def list_document_chunks(
     summary="查询文档分块统计",
 )
 async def get_document_chunk_stats(
+    user: CurrentUser,
     document_id: UUID,
     service: DocumentServiceDep,
 ) -> ChunkStatsResponse:
-    return ChunkStatsResponse.model_validate(await service.get_chunk_stats(document_id))
+    return ChunkStatsResponse.model_validate(await service.get_chunk_stats(document_id, permission_tags=compute_user_permission_tags(user)))
 
 
 @router.get(
@@ -224,8 +264,26 @@ async def get_document_chunk_stats(
     summary="查询文档分块详情",
 )
 async def get_document_chunk(
+    user: CurrentUser,
     document_id: UUID,
     chunk_id: UUID,
     service: DocumentServiceDep,
 ) -> ChunkDetailResponse:
-    return ChunkDetailResponse.model_validate(await service.get_chunk(document_id, chunk_id))
+    return ChunkDetailResponse.model_validate(await service.get_chunk(document_id, chunk_id, permission_tags=compute_user_permission_tags(user)))
+
+
+@router.patch(
+    "/{document_id}/permission-tags",
+    response_model=DocumentResponse,
+    operation_id="updateDocumentPermissionTags",
+)
+async def update_permission_tags(
+    admin: CurrentAdmin,
+    document_id: UUID,
+    service: DocumentServiceDep,
+    payload: DocumentPermissionTagsUpdate,
+) -> DocumentResponse:
+    document = await service.update_permission_tags(
+        document_id, payload.permission_tags, admin.id
+    )
+    return DocumentResponse.model_validate(document)

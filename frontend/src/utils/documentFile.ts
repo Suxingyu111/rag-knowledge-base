@@ -1,24 +1,3 @@
-import { API_BASE_URL, resolveApiPath } from '../api/client'
-
-/** 构建原文件接口地址；由后端跳转到临时 COS 地址，不应持久化跳转结果。 */
-export function getDocumentFileUrl(
-  documentId: string,
-  disposition: 0 | 1 = 0,
-): string {
-  const path = resolveApiPath(`/documents/${encodeURIComponent(documentId)}/file`)
-  return `${API_BASE_URL}${path}?disposition=${disposition}`
-}
-
-/** 用于 iframe 的 src；是否能显示还取决于 MIME 和浏览器设置。 */
-export function getDocumentPreviewUrl(documentId: string): string {
-  return `${API_BASE_URL}${resolveApiPath(`/documents/${encodeURIComponent(documentId)}/preview`)}`
-}
-
-/** 用于 a 的 href；通过后端 Content-Disposition 强制下载。 */
-export function getDocumentDownloadUrl(documentId: string): string {
-  return getDocumentFileUrl(documentId, 1)
-}
-
 /** 当前文档接口可供浏览器内联显示的 MIME；Markdown、HTML 按纯文本返回。 */
 const INLINE_PREVIEW_MIME_TYPES = new Set([
   'application/pdf',

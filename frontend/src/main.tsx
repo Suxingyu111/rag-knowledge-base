@@ -1,38 +1,26 @@
 import '@/index.css'
 
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { App as AntApp, ConfigProvider } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { RouterProvider } from 'react-router-dom'
 
-// 触发统一 HTTP 客户端初始化：baseURL、超时、凭证与全局错误拦截器。
-// 必须早于首次请求（RouterProvider 内的页面挂载时就会发起健康检查）。
-import '@/api/client'
+import SessionQueryProvider from '@/components/SessionQueryProvider'
+import { TOKEN_KEY, useAuthStore } from '@/stores/authStore'
+import { resetChatSession } from '@/stores/chatStore'
 import { router } from '@/routes'
 import { APP_THEME } from '@/theme/antd'
 
-/**
- * TanStack Query 全局实例。
- *
- * 全应用只创建一次：查询缓存、重试策略与请求去重都共享这一份配置。
- * - `staleTime`：30 秒内复用缓存，避免路由来回切换时重复请求；
- * - `retry`：失败后最多重试一次，由后端错误码决定是否值得重试的场景
- *   后续可在具体 `useQuery` 中覆盖；
- * - `refetchOnWindowFocus`：知识库类数据不随窗口聚焦频繁刷新。
- */
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 30_000,
-      retry: 1,
-      refetchOnWindowFocus: false,
-    },
-    mutations: {
-      retry: false,
-    },
-  },
+useAuthStore.subscribe((state, previous) => {
+  if (state.revision !== previous.revision) resetChatSession()
+})
+
+window.addEventListener('storage', (event) => {
+  if ((event.key === TOKEN_KEY || event.key === null) && event.storageArea === localStorage) {
+    const token = localStorage.getItem(TOKEN_KEY)
+    if (token !== useAuthStore.getState().token) useAuthStore.getState().restoreToken(token)
+  }
 })
 
 const rootElement = document.getElementById('root')
@@ -57,9 +45,9 @@ createRoot(rootElement).render(
   <StrictMode>
     <ConfigProvider locale={zhCN} theme={APP_THEME}>
       <AntApp className="kb-app">
-        <QueryClientProvider client={queryClient}>
+        <SessionQueryProvider>
           <RouterProvider router={router} />
-        </QueryClientProvider>
+        </SessionQueryProvider>
       </AntApp>
     </ConfigProvider>
   </StrictMode>,

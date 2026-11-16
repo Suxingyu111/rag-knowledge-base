@@ -4,6 +4,16 @@ import { api } from '@/api/client'
 import { streamChat, type ChatStreamCitation } from '@/api/chatStream'
 import type { AgentStep, ConversationRead, QueryRouteRead, VerifyResultRead } from '@/client/types.gen'
 
+const activeStreams = new Set<AbortController>()
+let sessionVersion = 0
+
+export function resetChatSession() {
+  sessionVersion++
+  for (const controller of activeStreams) controller.abort()
+  activeStreams.clear()
+  useChatStore.setState({ creating: false, deletingId: undefined, turns: {} })
+}
+
 interface ChatTurn {
   question: string
   answer: string
@@ -35,18 +45,22 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   turns: {},
   async createConversation(title) {
     if (get().creating) return undefined
+    const version = sessionVersion
     set({ creating: true })
     try {
-      return await api.post<ConversationRead>('/conversations', { title })
+      const conversation = await api.post<ConversationRead>('/conversations', { title })
+      if (version === sessionVersion) return conversation
     } finally {
-      set({ creating: false })
+      if (version === sessionVersion) set({ creating: false })
     }
   },
   async deleteConversation(id) {
     if (get().deletingId || get().turns[id]?.some(({ pending }) => pending)) return false
+    const version = sessionVersion
     set({ deletingId: id })
     try {
       await api.remove<void>(`/conversations/${encodeURIComponent(id)}`)
+      if (version !== sessionVersion) return false
       set(({ turns }) => {
         const remaining = { ...turns }
         delete remaining[id]
@@ -54,15 +68,17 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       })
       return true
     } finally {
-      set({ deletingId: undefined })
+      if (version === sessionVersion) set({ deletingId: undefined })
     }
   },
   async send(conversationId, question) {
     const previous = get().turns[conversationId] ?? []
     if (get().deletingId === conversationId || previous.some(({ pending }) => pending)) return
 
+    const controller = new AbortController()
+    activeStreams.add(controller)
     const index = previous.length
-    const update = (patch: Partial<ChatTurn>) => set(({ turns }) => ({
+    const update = (patch: Partial<ChatTurn>) => set(({ turns }) => controller.signal.aborted ? {} : ({
       turns: {
         ...turns,
         [conversationId]: turns[conversationId].map((turn, i) => i === index ? { ...turn, ...patch } : turn),
@@ -77,6 +93,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       await streamChat({
         conversationId,
         question,
+        signal: controller.signal,
         onEvent(event) {
           switch (event.type) {
             case 'start':
@@ -130,6 +147,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     } catch (error) {
       update({ error: error instanceof Error ? error.message : '问答请求失败' })
     } finally {
+      activeStreams.delete(controller)
       update({ pending: false })
     }
   },

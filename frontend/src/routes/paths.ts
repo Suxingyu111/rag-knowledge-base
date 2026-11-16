@@ -7,6 +7,9 @@
 export const ROUTE_PATHS = {
   /** 应用根路径，访问时重定向到知识问答。 */
   root: '/',
+  login: '/login',
+  users: '/users',
+  roles: '/roles',
   /** 文档上传与处理状态管理。 */
   documents: '/documents',
   /** 文档详情路由模式，documentId 由 URL 参数提供。 */

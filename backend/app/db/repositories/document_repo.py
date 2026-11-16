@@ -4,9 +4,10 @@ from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.models import Document, DocumentStatus
-
+from app.db.repositories.chunk_repo import _permission_where
 
 class DocumentRepository:
     """复用 Service 注入的会话，不提交、回滚或关闭会话。
@@ -24,9 +25,23 @@ class DocumentRepository:
         await self._session.flush()
         return document
 
-    async def get_by_id(self, document_id: UUID) -> Document | None:
-        """按主键查询，不隐式加载 chunks。"""
-        return await self._session.get(Document, document_id)
+    async def get_by_id(
+        self,
+        document_id: UUID,
+        *,
+        permission_tags: list[str] | None = None
+    ) -> Document | None:
+        """
+        按主键查询，不隐式加载 chunks。
+        按 id 查文档；非 None permission_tags 时叠加可见性过滤。
+        """
+        if permission_tags is None:
+            return await self._session.get(Document, document_id)
+        perm_where = _permission_where(permission_tags)
+        stmt = select(Document).where(Document.id == document_id)
+        if perm_where is not None:
+            stmt = stmt.where(perm_where)
+        return (await self._session.execute(stmt)).scalar_one_or_none()
 
     async def get_by_hash(self, file_hash: str) -> Document | None:
         """按文件哈希查询；并发去重仍由数据库唯一约束保证。"""
@@ -38,26 +53,29 @@ class DocumentRepository:
         self,
         *,
         status: DocumentStatus | None = None,
+        permission_tags: list[str] | None = None,
         offset: int = 0,
         limit: int = 20,
-    ) -> list[Document]:
+    ) -> tuple[list[Document], int]:
         """按创建时间倒序分页，可按状态过滤。"""
         if offset < 0 or limit <= 0:
             raise ValueError("offset 必须非负，limit 必须为正整数")
-        statement = select(Document)
+        items_stmt = select(Document)
+        count_stmt = select(func.count(Document.id))
         if status is not None:
-            statement = statement.where(Document.status == status)
-        statement = statement.order_by(
+            items_stmt = items_stmt.where(Document.status == status)
+            count_stmt = count_stmt.where(Document.status == status)
+        perm_where: ColumnElement[bool] | None = _permission_where(permission_tags)
+        if perm_where is not None:
+            items_stmt = items_stmt.where(perm_where)
+            count_stmt = count_stmt.where(perm_where)
+        items_stmt = items_stmt.order_by(
             Document.created_at.desc(), Document.id.desc()
         ).offset(offset).limit(limit)
-        return list((await self._session.scalars(statement)).all())
-
-    async def count_documents(self, *, status: DocumentStatus | None = None) -> int:
-        """统计相同状态筛选条件下的总数，不应用分页。"""
-        statement = select(func.count()).select_from(Document)
-        if status is not None:
-            statement = statement.where(Document.status == status)
-        return await self._session.scalar(statement)
+        total = int(
+            (await self._session.execute(count_stmt)).scalar_one()
+        )
+        return list((await self._session.scalars(items_stmt)).all()), total
 
     async def update_status(
         self,

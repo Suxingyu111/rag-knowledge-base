@@ -1,0 +1,50 @@
+.kb-sign-in {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  background: #f4f5f0;
+  color: #172820;
+}
+
+.kb-sign-in-brand {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 18px;
+  background: #132b23;
+  color: #eff5ea;
+  font-family: "Instrument Serif", "Songti SC", serif;
+  font-size: clamp(32px, 5vw, 72px);
+  letter-spacing: .15em;
+}
+
+.kb-sign-in-mark {
+  display: grid;
+  place-items: center;
+  border: 1px solid #9cac87;
+  border-radius: 50%;
+  width: 1.75em;
+  aspect-ratio: 1;
+  letter-spacing: 0;
+}
+
+.kb-sign-in-panel {
+  align-self: center;
+  width: min(100% - 48px, 380px);
+  margin: 40px auto;
+}
+
+.kb-sign-in-panel h1 {
+  margin: 0 0 30px;
+  font-family: "Instrument Serif", "Songti SC", serif;
+  font-size: clamp(28px, 4vw, 42px);
+}
+
+.kb-sign-in-error { margin-bottom: 18px; }
+.kb-auth-loading { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; padding: 24px; }
+
+@media (max-width: 680px) {
+  .kb-sign-in { grid-template-columns: 1fr; grid-template-rows: minmax(140px, 28vh) 1fr; }
+  .kb-sign-in-brand { flex-direction: row; }
+}

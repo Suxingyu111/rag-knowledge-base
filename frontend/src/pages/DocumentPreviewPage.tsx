@@ -18,14 +18,14 @@ export default function DocumentPreviewPage() {
   })
 
   return (
-    <main style={{ maxWidth: 1200, margin: '24px auto', padding: '0 16px' }}>
+    <main style={{ minHeight: '100dvh', padding: 'clamp(16px, 2vw, 32px)' }}>
       <Card title={documentQuery.data?.name ?? '原文预览'} loading={documentQuery.isLoading}>
         {documentQuery.isError && (
           <Alert type="error" showIcon title="文档信息加载失败" description={documentQuery.error.message}
             action={<Button onClick={() => { void documentQuery.refetch() }}>重试</Button>} />
         )}
         {!documentId && <Alert type="error" title="缺少文档 ID" />}
-        {documentQuery.data && <DocumentPreview document={documentQuery.data} />}
+        {documentQuery.isSuccess && <DocumentPreview document={documentQuery.data} />}
       </Card>
     </main>
   )

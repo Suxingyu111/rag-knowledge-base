@@ -1,3 +1,4 @@
+import { expireSession, useAuthStore } from '@/stores/authStore'
 import { EventStreamContentType, fetchEventSource } from '@microsoft/fetch-event-source'
 import type { AgentStep, CitationRead, QueryRouteRead, VerifyResultRead } from '@/client/types.gen'
 import { API_BASE_URL, ApiError, resolveApiPath } from './client'
@@ -91,16 +92,19 @@ export async function streamChat({
     const abort = () => controller.abort()
     signal?.addEventListener('abort', abort, { once: true })
     let terminal = false
+    const token = useAuthStore.getState().token
+    const authorization = token ? `Bearer ${token}` : null
 
     try {
         await fetchEventSource(url, {
             method: 'POST',
             credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...(authorization ? { Authorization: authorization } : {}) },
             body: JSON.stringify({ question }),
             signal: controller.signal,
             openWhenHidden: true,
             async onopen(response) {
+                if (response.status === 401) expireSession(authorization)
                 if (!response.ok) {
                     throw new ApiError(`问答请求失败（HTTP ${response.status}）`, {
                         status: response.status,

@@ -1,7 +1,12 @@
 import { useId, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { generatePath, Link } from 'react-router-dom'
 import { CaretRightOutlined } from '@ant-design/icons'
 import { Button, Tag, theme } from 'antd'
-import type { CitationRead } from '@/client/types.gen'
+import { api } from '@/api/client'
+import { PermissionTags } from '@/components/PermissionTags'
+import { ROUTE_PATHS } from '@/routes/paths'
+import type { CitationRead, DocumentResponse } from '@/client/types.gen'
 import type { Element, Root } from 'hast'
 
 import MarkdownComponents from './MarkdownComponents'
@@ -9,6 +14,7 @@ import MarkdownComponents from './MarkdownComponents'
 export interface CitationItem {
   ordinal: number
   document_name: string
+  document_id?: string | null
   page_no?: number | null
   section_path?: string | null
   quote: string
@@ -123,6 +129,7 @@ export default function CitationList({ answer, citations }: CitationListProps) {
                   {expanded && (
                     <>
                       {location && <div style={{ color: token.colorTextSecondary }}>{location}</div>}
+                      {citation.document_id && <CitationDocument documentId={citation.document_id} />}
                       <MarkdownComponents>{citation.quote}</MarkdownComponents>
                     </>
                   )}
@@ -134,4 +141,18 @@ export default function CitationList({ answer, citations }: CitationListProps) {
       )}
     </div>
   )
+}
+
+function CitationDocument({ documentId }: { documentId: string }) {
+  const document = useQuery({
+    queryKey: ['documents', 'detail', documentId],
+    queryFn: ({ signal }) => api.get<DocumentResponse>(`/documents/${encodeURIComponent(documentId)}`, { signal, silent: true }),
+    refetchOnMount: 'always',
+  })
+
+  if (!document.isSuccess) return null
+  return <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBlock: 8 }}>
+    <Link to={generatePath(ROUTE_PATHS.documentDetail, { documentId })}>查看文档</Link>
+    <PermissionTags tags={document.data.permission_tags} />
+  </div>
 }

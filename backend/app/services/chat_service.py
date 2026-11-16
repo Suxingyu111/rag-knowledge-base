@@ -11,7 +11,7 @@ from app.core.observability import build_trace_url, get_current_trace_id
 
 from uuid import UUID
 from app.core.exceptions import NotFoundError
-from app.db.models import Conversation, Message, AnswerCitation
+from app.db.models import Conversation, Message, AnswerCitation, User
 from app.db.repositories.conversation_repo import ConversationRepository
 
 from collections.abc import AsyncIterator
@@ -20,6 +20,10 @@ from app.db.session import AsyncSessionLocal
 from app.workflows.graph import get_rag_graph
 from app.workflows.nodes import load_context, stream_generate
 from app.workflows.rag_state import RAGState
+from app.services.permission_service import (
+    WILDCARD_PERMISSION_TAG,
+    compute_user_permission_tags,
+)
 
 from app.llm.answer_verifier import VerifyResult, get_answer_verifier
 from app.llm.prompts import REFUSAL_ANSWER
@@ -127,32 +131,39 @@ class ChatService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def create_conversation(self, title: str = "新对话") -> Conversation:
+    async def create_conversation(self, title: str = "新对话", *, user_id: UUID | None) -> Conversation:
         repo = ConversationRepository(self.session)
-        conversation = await repo.create(title=title)
+        conversation = await repo.create(title=title, user_id=user_id)
         await self.session.commit()
         await self.session.refresh(conversation)
         return conversation
 
-    async def get_conversation(self, conversation_id: UUID) -> Conversation:
+    async def get_conversation(self, conversation_id: UUID, *, user_id: UUID | None) -> Conversation:
         repo = ConversationRepository(self.session)
-        conversation = await repo.get(conversation_id)
+        conversation = await repo.get(conversation_id, user_id=user_id)
         if conversation is None:
             raise NotFoundError("会话不存在")
         return conversation
 
     async def list_messages(
-            self, conversation_id: UUID
+            self,
+            conversation_id: UUID,
+            *,
+            user_id: UUID | None
     ) -> tuple[Conversation, list[Message]]:
         # 先校验会话存在，避免"空会话"和"会话不存在"被混淆
-        conversation = await self.get_conversation(conversation_id)
+        conversation = await self.get_conversation(conversation_id, user_id=user_id)
         repo = ConversationRepository(self.session)
-        messages = await repo.list_messages(conversation_id)
+        messages = await repo.list_messages(conversation_id, user_id=user_id)
         return conversation, messages
     
     @traceable(name="ChatService.stream_answer", run_type="chain")
     async def stream_answer(
-            self, conversation_id: UUID, question: str
+            self,
+            conversation_id: UUID,
+            question: str,
+            *,
+            current_user: User,
     ) -> AsyncIterator[dict]:
         """逐事件 yield SSE 载荷。
 
@@ -164,7 +175,8 @@ class ChatService:
         """
 
         # 校验会话存在用 service 自动 session；流式跑独立 session
-        await self.get_conversation(conversation_id)
+        await self.get_conversation(conversation_id, user_id=current_user.id)
+        permissions = compute_user_permission_tags(current_user)
 
         async with AsyncSessionLocal() as session:
             try:
@@ -174,6 +186,7 @@ class ChatService:
                 state: RAGState = {
                     "conversation_id": conversation_id,
                     "question": question,
+                    "permissions": permissions,
                     "trace_id": trace_id,
                 }
                 # 1.加载上下文（仅历史消息，本轮 user 此刻尚未入库）
@@ -185,7 +198,7 @@ class ChatService:
                 state.update(final_state) # type: ignore[arg-type]
 
                 # 3. user 消息落库
-                await self._persist_user_message(state, session)
+                await self._persist_user_message(state, session, user_id=current_user.id)
 
                 yield {
                     "event": "message_start",
@@ -305,6 +318,7 @@ class ChatService:
             "conversation_id": UUID(int=0), # 占位，评测不写库所以用不到
             "question": question,
             "chat_history": [],
+            "permissions": [WILDCARD_PERMISSION_TAG],
             "trace_id": trace_id,
         }
 
@@ -377,20 +391,20 @@ class ChatService:
 
 
     async def list_conversations(
-        self, page: int, page_size: int
+        self, page: int, page_size: int, *, user_id: UUID | None
     ) -> tuple[list[tuple[Conversation, int]], int]:
         repo = ConversationRepository(self.session)
-        return await repo.list_page(page=page, page_size=page_size)
+        return await repo.list_page(page=page, page_size=page_size, user_id=user_id)
 
-    async def delete_conversation(self, conversation_id: UUID) -> None:
+    async def delete_conversation(self, conversation_id: UUID, *, user_id: UUID | None) -> None:
         repo = ConversationRepository(self.session)
-        deleted = await repo.delete(conversation_id)
+        deleted = await repo.delete(conversation_id, user_id=user_id)
         if not deleted:
             raise NotFoundError("会话不存在")
         await self.session.commit()
 
     async def _persist_user_message(
-            self, state: RAGState, session: AsyncSession
+            self, state: RAGState, session: AsyncSession, *, user_id: UUID
     ) -> None:
         """
         流式开始前先把 user 消息落库并 commit；首次提问时顺手把会话标题改成问题前 30 字。
@@ -403,7 +417,7 @@ class ChatService:
         message_count = await repo.count_messages(state["conversation_id"])
         if message_count == 0:
             await repo.update_title_if_default(
-                state["conversation_id"], state["question"]
+                state["conversation_id"], state["question"], user_id=user_id,
             )
         user_msg = ConversationRepository.make_user_message(
             state["conversation_id"], content=state["question"]

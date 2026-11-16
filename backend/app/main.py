@@ -10,11 +10,13 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.error_handlers import register_exception_handlers
-from app.api.routes import documents, health, chat, evaluations
+from app.api.routes import documents, health, chat, evaluations, auth, users, roles
 from app.core.config import settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import engine
 from app.core.observability import configure_observability
+from app.db.seed import seed_default_admin
+
 
 API_PREFIX = "/api"
 APP_VERSION = "0.1.0"
@@ -26,12 +28,24 @@ logger = get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """启动时记录配置状态，关闭时释放数据库连接池。"""
+    """启动时记录配置状态并初始化种子数据，关闭时释放数据库连接池。
+
+    注意：asynccontextmanager 生成器必须只 yield 一次，yield 之后到下一次
+    yield 之间的代码会在「关闭」阶段执行；多写一个 yield 会让 Starlette
+    在关闭时报 RuntimeError: generator didn't stop。
+    """
     logger.info("应用启动: %s v%s", settings.app_name, APP_VERSION)
+    if not settings.jwt_secret:
+        logger.error("JWT_SECRET 未配置，登录功能将不可用。请在 .env 中设置 JWT_SECRET")
     if not settings.cos_configured:
         logger.warning(
             "COS 未配置，/api/health/cos 将返回 503；请检查 .env 中的 COS_* 变量"
         )
+
+    try:
+        await seed_default_admin()
+    except Exception:
+        logger.exception("种子初始化失败；后续可重新启动重试")
 
     try:
         yield
@@ -66,6 +80,9 @@ def create_app() -> FastAPI:
     app.include_router(documents.router, prefix=API_PREFIX)
     app.include_router(chat.router, prefix=API_PREFIX)
     app.include_router(evaluations.router, prefix=API_PREFIX)
+    app.include_router(auth.router, prefix=API_PREFIX)
+    app.include_router(users.router, prefix=API_PREFIX)
+    app.include_router(roles.router, prefix=API_PREFIX)
     return app
 
 

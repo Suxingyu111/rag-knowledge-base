@@ -9,9 +9,12 @@ import {
   MenuUnfoldOutlined,
   MessageOutlined,
   PlusOutlined,
-  ReadOutlined,
+  DownOutlined,
+  LogoutOutlined,
+  SafetyCertificateOutlined,
+  TeamOutlined,
 } from '@ant-design/icons'
-import { App as AntApp, Avatar, Button, Drawer, Layout, Menu } from 'antd'
+import { App as AntApp, Avatar, Button, Drawer, Dropdown, Layout, Menu } from 'antd'
 import { useQueryClient } from '@tanstack/react-query'
 import type { MenuProps } from 'antd'
 import { useEffect, useMemo, useState } from 'react'
@@ -20,6 +23,7 @@ import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 
 import { conversationListKey } from '@/api/chatQueries'
 import ConversationSidebar from '@/components/ConversationSidebar'
+import { selectIsAdmin, useAuthStore } from '@/stores/authStore'
 import { useChatStore } from '@/stores/chatStore'
 import { ROUTE_PATHS } from '@/routes/paths'
 import type { RoutePath } from '@/routes/paths'
@@ -28,7 +32,7 @@ import './BasicLayout.css'
 
 const { Header, Sider, Content } = Layout
 
-type NavKey = 'chat' | 'knowledge-base' | 'documents' | 'evaluations' | 'health'
+type NavKey = 'chat' | 'knowledge-base' | 'documents' | 'evaluations' | 'health' | 'users' | 'roles'
 
 interface NavItem {
   key: NavKey
@@ -82,6 +86,8 @@ const NAV_ITEMS: readonly NavItem[] = [
     path: ROUTE_PATHS.evaluations,
     label: '评测分析',
   },
+  { key: 'users', path: ROUTE_PATHS.users, label: '用户管理' },
+  { key: 'roles', path: ROUTE_PATHS.roles, label: '角色管理' },
   {
     key: 'health',
     path: ROUTE_PATHS.health,
@@ -95,48 +101,44 @@ const NAV_ICONS: Record<NavKey, ReactNode> = {
   documents: <FileTextOutlined />,
   evaluations: <BarChartOutlined />,
   health: <ApiOutlined />,
+  users: <TeamOutlined />,
+  roles: <SafetyCertificateOutlined />,
 }
 
-const WORKSPACE_NAV_KEYS: readonly NavKey[] = ['chat', 'knowledge-base', 'evaluations']
+const WORKSPACE_NAV_KEYS: readonly NavKey[] = ['chat', 'evaluations']
+
+const ADMIN_NAV_KEYS: readonly NavKey[] = ['users', 'roles']
 
 function toMenuItem({ key, label }: NavItem) {
   return { key, icon: NAV_ICONS[key], label }
 }
 
-const menuItems = (collapsed: boolean): MenuProps['items'] => [
-  {
-    type: 'group',
+const menuItems = (collapsed: boolean, admin: boolean): MenuProps['items'] => [
+  ...(collapsed || admin ? [{
+    type: 'group' as const,
     key: 'workspace',
     label: '工作台',
     children: NAV_ITEMS.filter((item) =>
-      WORKSPACE_NAV_KEYS.includes(item.key) && (collapsed || item.key !== 'chat'),
+      WORKSPACE_NAV_KEYS.includes(item.key) && (admin || item.key !== 'evaluations') && (collapsed || item.key !== 'chat'),
     ).map(toMenuItem),
-  },
+  }] : []),
   {
     type: 'group',
     key: 'knowledge-assets',
     label: '知识资产',
-    children: [
-      ...NAV_ITEMS.filter((item) => item.key === 'documents').map(toMenuItem),
-      {
-        key: 'knowledge-documents',
-        icon: <ReadOutlined />,
-        disabled: true,
-        label: (
-          <span className="kb-menu-label">
-            <span>知识文档</span>
-            <span className="kb-soon">即将开放</span>
-          </span>
-        ),
-      },
-    ],
+    children: NAV_ITEMS.filter((item) => item.key === 'documents').map(toMenuItem),
   },
-  {
-    type: 'group',
+  ...(admin ? [{
+    type: 'group' as const,
+    key: 'access',
+    label: '权限管理',
+    children: NAV_ITEMS.filter((item) => ADMIN_NAV_KEYS.includes(item.key)).map(toMenuItem),
+  }, {
+    type: 'group' as const,
     key: 'system',
     label: '系统',
     children: NAV_ITEMS.filter((item) => item.key === 'health').map(toMenuItem),
-  },
+  }] : []),
 ]
 
 const TODAY_LABEL = new Intl.DateTimeFormat('zh-CN', {
@@ -159,6 +161,7 @@ function SidebarContent({
   onSelectConversation,
   onNavigate,
 }: SidebarContentProps) {
+  const admin = useAuthStore(selectIsAdmin)
   return (
     <div className={`kb-sidebar${collapsed ? ' is-collapsed' : ''}`}>
       {onClose ? (
@@ -190,7 +193,7 @@ function SidebarContent({
         <Menu
           className="kb-nav"
           inlineCollapsed={collapsed}
-          items={menuItems(collapsed)}
+          items={menuItems(collapsed, admin)}
           mode="inline"
           onClick={({ key }) => {
             const item = NAV_ITEMS.find((navItem) => navItem.key === key)
@@ -214,18 +217,6 @@ function SidebarContent({
             </div>
           </div>
         ) : null}
-
-        <div className="kb-account" title="知识管理员">
-          <Avatar className="kb-account-avatar" size={collapsed ? 30 : 36}>
-            知
-          </Avatar>
-          {!collapsed ? (
-            <div className="kb-account-copy">
-              <strong>知识管理员</strong>
-              <span>个人工作区</span>
-            </div>
-          ) : null}
-        </div>
 
         {!collapsed ? (
           <p className="kb-version">RAG KNOWLEDGE BASE · V0.1</p>
@@ -251,6 +242,8 @@ export default function BasicLayout() {
   )
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [question, setQuestion] = useState('')
+  const account = useAuthStore((state) => state.account)
+  const accountName = account?.user.display_name || account?.user.username || ''
   const creatingChat = useChatStore((state) => state.creating)
   const { message } = AntApp.useApp()
   const { pathname } = useLocation()
@@ -259,6 +252,23 @@ export default function BasicLayout() {
 
   const activeItem = resolveNavItem(pathname)
   const activeKey = activeItem?.key ?? null
+  const accountMenu: MenuProps = {
+    items: [
+      { key: 'identity', type: 'group', label: account?.is_admin ? '管理员' : '普通用户',
+        children: [{ key: 'username', disabled: true, label: account?.user.username }] },
+      ...(account?.is_admin ? NAV_ITEMS.filter((item) => ADMIN_NAV_KEYS.includes(item.key)).map(toMenuItem) : []),
+      { type: 'divider' },
+      { key: 'logout', label: '退出登录', icon: <LogoutOutlined /> },
+    ],
+    onClick: ({ key }) => {
+      if (key === 'logout') {
+        navigate(ROUTE_PATHS.login, { replace: true })
+        useAuthStore.getState().clearSession()
+      } else {
+        handleNavigate(key as NavKey)
+      }
+    },
+  }
 
   // 把 App 上下文中的 message 交给全局 HTTP 错误处理，提示才能跟随主题
   useEffect(() => setErrorNotifier(message), [message])
@@ -396,12 +406,19 @@ export default function BasicLayout() {
             >
               <span className="kb-new-chat-text">新建对话</span>
             </Button>
+            <Dropdown menu={accountMenu} trigger={['click']}>
+              <Button type="text" className="kb-header-account" aria-label={`用户菜单 · ${accountName}`}>
+                <Avatar size={26} className="kb-account-avatar">{accountName.slice(0, 1).toUpperCase()}</Avatar>
+                <span className="kb-header-account-name">{accountName}</span>
+                <DownOutlined />
+              </Button>
+            </Dropdown>
           </div>
         </Header>
 
         <Content className={activeKey === 'chat' ? 'kb-content kb-content--chat' : 'kb-content'} id="kb-main-content">
           <div className="kb-content-glow" aria-hidden="true" />
-          <div className={activeKey === 'evaluations' ? 'kb-stage-wrap kb-stage-wrap--evaluations' : 'kb-stage-wrap'} key={pathname}>
+          <div className="kb-stage-wrap" key={pathname}>
             <Outlet context={outletContext} />
           </div>
         </Content>

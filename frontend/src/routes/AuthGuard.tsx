@@ -1,6 +1,6 @@
 import { Alert, Button, Spin } from 'antd'
 import { useEffect, useState } from 'react'
-import { Navigate, Outlet, useLocation } from 'react-router-dom'
+import { Link, Navigate, Outlet, useLocation } from 'react-router-dom'
 
 import { refreshAccount } from '@/api/auth'
 import { ROUTE_PATHS } from '@/routes/paths'
@@ -56,5 +56,10 @@ export function RequireUser() {
 
 export function RequireAdmin() {
   const admin = useAuthStore(selectIsAdmin)
-  return admin ? <Outlet /> : <Navigate replace to={ROUTE_PATHS.chat} />
+  return admin ? <Outlet /> : (
+    <main className="kb-auth-loading">
+      <Alert type="warning" showIcon title="无权访问此页面" description="此页面仅对管理员开放。" />
+      <Link to={ROUTE_PATHS.chat}>返回知识问答</Link>
+    </main>
+  )
 }

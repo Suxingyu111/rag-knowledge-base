@@ -14,7 +14,7 @@ export const roleListQuery = {
 export function useRolePermissionTags(enabled: boolean) {
   const query = useQuery({ ...roleListQuery, enabled, staleTime: 0 })
   const tags = [...new Set(query.data?.flatMap((role) => role.permission_tags ?? []) ?? [])].sort()
-  return { tags, isSuccess: query.isSuccess, isError: query.isError, isFetching: query.isFetching, refetch: query.refetch }
+  return { tags, isSuccess: query.isSuccess, isError: query.isError, error: query.error, isFetching: query.isFetching, refetch: query.refetch }
 }
 
 export const rolePath = (id: string) => `/roles/${encodeURIComponent(id)}`

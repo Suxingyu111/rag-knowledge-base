@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError, ValidationError
 from app.core.logging import get_logger
+from app.core.public_errors import public_error
 from app.db.models import EvaluationItem, EvaluationRun, EvaluationRunStatus
 from app.db.repositories.evaluation_repo import (
     EvaluationItemRepository,
@@ -138,6 +139,7 @@ async def execute_evaluation_run(run_id: UUID) -> None:
     任意阶段失败：run.status=failed + error_message，已写入的 items 保留。
     """
     logger.info("evaluation run start: run_id=%s", run_id)
+    stage = "读取评测任务"
     try:
         async with AsyncSessionLocal() as session:
             run_repo = EvaluationRunRepository(session)
@@ -149,14 +151,18 @@ async def execute_evaluation_run(run_id: UUID) -> None:
             await session.commit()
             dataset_name = run.dataset_name
 
+        stage = "加载评测集"
         cases = load_dataset(dataset_name)
 
+        stage = "执行评测样本"
         # 阶段 1：逐条跑 RAG，每条独立事务写一行 item （前端能轮询到进度）
         for case in cases:
             await _run_single_case(run_id, case)
 
         # 阶段 2：批量算 RAGAS + Bad Case 归因 + 聚合
+        stage = "计算评测指标"
         await _finalize_run(run_id)
+        stage = "保存评测结果"
 
         async with AsyncSessionLocal() as session:
             run = await EvaluationRunRepository(session).get(run_id)
@@ -167,13 +173,14 @@ async def execute_evaluation_run(run_id: UUID) -> None:
         logger.info("evaluation run done: run_id=%s", run_id)
 
     except Exception as exc:
-        logger.exception("evaluation run failed: run_id=%s", run_id)
+        logger.exception("评测失败: run_id=%s | stage=%s", run_id, stage)
         async with AsyncSessionLocal() as session:
             run = await EvaluationRunRepository(session).get(run_id)
             if run is not None:
                 run.status = EvaluationRunStatus.FAILED
                 run.finished_at = datetime.now(timezone.utc)
-                run.error_message = (str(exc).strip() or exc.__class__.__name__)[:500]
+                error = public_error(exc, code="evaluation_failed", message="请稍后重试，持续失败请联系管理员。")
+                run.error_message = f"{stage}失败。{error.message}"[:500]
                 await session.commit()
 
         

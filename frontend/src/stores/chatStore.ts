@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 
-import { api } from '@/api/client'
+import { api, handleApiError, isApiError } from '@/api/client'
 import { streamChat, type ChatStreamCitation } from '@/api/chatStream'
 import type { AgentStep, ConversationRead, QueryRouteRead, VerifyResultRead } from '@/client/types.gen'
 
@@ -27,6 +27,7 @@ interface ChatTurn {
   answerId?: string
   traceId?: string | null
   traceUrl?: string | null
+  cacheHit?: boolean
   pending: boolean
   error?: string
 }
@@ -37,7 +38,7 @@ interface ChatState {
   turns: Record<string, ChatTurn[]>
   createConversation: (title?: string) => Promise<ConversationRead | undefined>
   deleteConversation: (id: string) => Promise<boolean>
-  send: (conversationId: string, question: string) => Promise<void>
+  send: (conversationId: string, question: string) => Promise<string | undefined>
 }
 
 export const useChatStore = create<ChatState>()((set, get) => ({
@@ -102,6 +103,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
                 phase: 'generating',
                 traceId: event.trace_id,
                 traceUrl: event.trace_url,
+                cacheHit: event.cache_hit,
               })
               break
             case 'query_route': {
@@ -139,13 +141,17 @@ export const useChatStore = create<ChatState>()((set, get) => ({
               update({ answerId: event.message_id })
               break
             case 'error':
-              update({ error: event.message })
+              update({ error: handleApiError(event, { silent: true }).message })
               break
           }
         },
       })
     } catch (error) {
-      update({ error: error instanceof Error ? error.message : '问答请求失败' })
+      if (!controller.signal.aborted && isApiError(error) && error.status === 429) {
+        set(({ turns }) => ({ turns: { ...turns, [conversationId]: previous } }))
+        return error.message
+      }
+      update({ error: handleApiError(error, { silent: true }).message })
     } finally {
       activeStreams.delete(controller)
       update({ pending: false })

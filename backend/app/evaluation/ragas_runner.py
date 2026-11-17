@@ -14,6 +14,7 @@ from ragas.metrics._context_precision import context_precision
 from ragas.metrics._context_recall import context_recall
 from ragas.metrics._faithfulness import faithfulness
 
+from app.core.exceptions import AppException
 from app.core.logging import get_logger
 from app.ingestion.embedder import get_embeddings
 from app.llm.models import get_chat_model
@@ -52,7 +53,7 @@ async def evaluate_batch(samples: list[RagasSample]) -> list[RagasMetrics]:
     对一批样本算 RAGAS 指标，返回长度与 samples 一致的指标列表。
 
     任一条样本因为字段缺失（空 retrieved_contexts / 空 reference）会被 RAGAS
-    某些指标判 NaN，这里统一转 None；整批异常时全部样本返回 None 占位。
+    某些指标判 NaN，这里统一转 None；整批异常交给评测任务处理。
     """
     if not samples:
         return []
@@ -69,21 +70,27 @@ async def evaluate_batch(samples: list[RagasSample]) -> list[RagasMetrics]:
         ]
     )
 
-    try:
-        result = await asyncio.to_thread(
-            evaluate,
-            dataset=dataset,
-            metrics=_METRICS,
-            llm=get_chat_model(),
-            embeddings=get_embeddings(),
-            raise_exceptions=False,
-            show_progress=False,
-        )
-    except Exception:
-        logger.exception("RAGAS evaluate 整批失败，返回 None 占位")
-        return [_empty_metrics() for _ in samples]
+    result = await asyncio.to_thread(
+        evaluate,
+        dataset=dataset,
+        metrics=_METRICS,
+        llm=get_chat_model(),
+        embeddings=get_embeddings(),
+        raise_exceptions=False,
+        show_progress=False,
+    )
 
-    return _extract_metrics(result, expected=len(samples))
+    metrics = _extract_metrics(result, expected=len(samples))
+    if all(
+        score.faithfulness is None and score.answer_relevancy is None
+        and score.context_precision is None and score.context_recall is None
+        for score in metrics
+    ):
+        raise AppException(
+            "评分服务未返回任何有效分数，请检查评测模型和参考答案后重试。",
+            code="evaluation_metrics_missing",
+        )
+    return metrics
 
 
 def _extract_metrics(result, expected: int) -> list[RagasMetrics]:
@@ -119,12 +126,3 @@ def _pick(row: dict, key: str) -> float | None:
     if as_float != as_float:
         return None
     return as_float
-
-
-def _empty_metrics() -> RagasMetrics:
-    return RagasMetrics(
-        faithfulness=None,
-        answer_relevancy=None,
-        context_precision=None,
-        context_recall=None,
-    )

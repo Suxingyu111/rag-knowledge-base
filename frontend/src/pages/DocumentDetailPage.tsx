@@ -8,6 +8,7 @@ import { generatePath, Link, useNavigate, useParams } from 'react-router-dom'
 import { useRolePermissionTags } from '@/api/accessManagement'
 import { api, isApiError } from '@/api/client'
 import type { ChunkDetailResponse, ChunkListItemResponse, ChunkListResponse, ChunkStatsResponse, DocumentResponse, DocumentStatus } from '@/client/types.gen'
+import IngestionTaskStatus from '@/components/IngestionTaskStatus'
 import StageHead from '@/components/StageHead'
 import DocumentPermissionSelect from '@/components/DocumentPermissionSelect'
 import { PermissionTags } from '@/components/PermissionTags'
@@ -17,7 +18,7 @@ import DocumentPreview from '@/components/DocumentPreview'
 import MarkdownComponents from '@/components/MarkdownComponents'
 import { canPreviewInline, isMarkdownDocument } from '@/utils/documentFile'
 import { ROUTE_PATHS } from '@/routes/paths'
-import { getDocumentStatusInfo, isTerminalStatus } from '@/utils/documentStatus'
+import { getDocumentStatusInfo, isDocumentProcessing } from '@/utils/documentStatus'
 
 const CHUNK_PAGE_SIZE = 20
 // 与后端 DocumentService._DELETEABLE_STATUSES 保持一致。
@@ -46,18 +47,19 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
   const documentQuery = useQuery({
     queryKey: ['documents', 'detail', documentId],
     queryFn: ({ signal }) => api.get<DocumentResponse>(documentPath, { signal, silent: true }),
-    // 元数据同时包含处理状态；终态或查询失败后停止轮询。
-    refetchInterval: (query) => query.state.status === 'error' || isTerminalStatus(query.state.data?.status)
-      ? false : 2_000,
+    refetchInterval: ({ state }) => state.status !== 'error' && state.data && isDocumentProcessing(state.data)
+      ? 2_000 : false,
     staleTime: 0,
   })
   const denied = isApiError(documentQuery.error) && [403, 404].includes(documentQuery.error.status ?? 0)
   const document = denied ? undefined : documentQuery.data
-  const isReady = documentQuery.isSuccess && document?.status === 'ready'
+  const isReady = documentQuery.isSuccess && document?.status === 'ready' && !isDocumentProcessing(document)
+  const version = document?.version ?? 1
+  const taskId = document?.latest_task?.id
   const canDelete = document !== undefined && DELETEABLE_STATUSES.has(document.status)
 
   const chunksQuery = useQuery({
-    queryKey: ['documents', documentId, 'chunks', chunkPage],
+    queryKey: ['documents', documentId, 'chunks', version, taskId, chunkPage],
     queryFn: ({ signal }) => api.get<ChunkListResponse>(`${documentPath}/chunks`, {
       query: { offset: (chunkPage - 1) * CHUNK_PAGE_SIZE, limit: CHUNK_PAGE_SIZE },
       signal,
@@ -66,14 +68,14 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
     enabled: isReady,
   })
   const chunkDetailQuery = useQuery({
-    queryKey: ['documents', documentId, 'chunk', selectedChunkId],
+    queryKey: ['documents', documentId, 'chunk', version, taskId, selectedChunkId],
     queryFn: ({ signal }) => api.get<ChunkDetailResponse>(
       `${documentPath}/chunks/${encodeURIComponent(selectedChunkId!)}`, { signal, silent: true },
     ),
     enabled: isReady && selectedChunkId !== null,
   })
   const chunkStatsQuery = useQuery({
-    queryKey: ['documents', documentId, 'chunk-stats'],
+    queryKey: ['documents', documentId, 'chunk-stats', version, taskId],
     queryFn: ({ signal }) => api.get<ChunkStatsResponse>(`${documentPath}/chunks/stats`, {
       signal,
       silent: true,
@@ -88,9 +90,10 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
       setSelectedChunkId(null)
       queryClient.removeQueries({ queryKey: ['documents', documentId] })
       queryClient.setQueryData(['documents', 'detail', documentId], updatedDocument)
-      message.success('已重新提交文档解析')
+      message.success('已重新提交文档处理任务')
       await queryClient.invalidateQueries({ queryKey: ['documents'], refetchType: 'all' })
     },
+    onError: () => { void documentQuery.refetch() },
   })
   const deleteMutation = useMutation({
     mutationFn: () => api.documents.remove(documentId),
@@ -149,9 +152,9 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
                   target="_blank" rel="noopener noreferrer">新窗口打开</Button>
               </span>
             </Tooltip>
-            {admin && document?.status === 'failed' && (
+            {admin && document?.status === 'failed' && !isDocumentProcessing(document) && (
               <Button icon={<ReloadOutlined />} loading={retryMutation.isPending} disabled={busy}
-                onClick={() => retryMutation.mutate()}>重试解析</Button>
+                onClick={() => retryMutation.mutate()}>重试处理</Button>
             )}
             {admin && <Popconfirm title="确认删除此文档？"
               description="将永久删除文档及分块，同时尝试删除 COS 中的原文件，此操作无法撤销。"
@@ -166,7 +169,8 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
               onClick={() => { void queryClient.invalidateQueries({ queryKey: ['documents'], refetchType: 'all' }) }}>刷新</Button>
           </Space>
         </Flex>
-        {documentQuery.isError && <Alert type="error" showIcon title="文档信息加载失败" description={documentQuery.error.message} />}
+        {documentQuery.isError && <Alert type="error" showIcon title="文档信息加载失败" description={documentQuery.error.message}
+          action={<Button onClick={() => void documentQuery.refetch()}>重试</Button>} />}
         <Card title="文档元数据" loading={documentQuery.isLoading}>
           {document ? (
             <Flex vertical gap="middle">
@@ -175,6 +179,7 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
                 { key: 'name', label: '文件名', children: document.name },
                 { key: 'mime', label: 'MIME 类型', children: document.mime_type },
                 { key: 'size', label: '文件大小', children: `${document.size.toLocaleString('zh-CN')} 字节` },
+                { key: 'version', label: '文档版本', children: `v${version}` },
                 { key: 'status', label: '处理状态', children: <Tag color={statusInfo.color}>{statusInfo.text}</Tag> },
                 { key: 'permissions', label: '权限标签', children: <Space wrap>
                   <PermissionTags tags={document.permission_tags} />
@@ -185,10 +190,16 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
                 { key: 'created', label: '上传时间', children: new Date(document.created_at).toLocaleString('zh-CN') },
                 { key: 'updated', label: '更新时间', children: new Date(document.updated_at).toLocaleString('zh-CN') },
               ]} />
-              {document.error_message && <Alert type="error" showIcon title="处理失败" description={document.error_message} />}
+              {document.error_message && document.error_message !== document.latest_task?.error_message
+                && <Alert type="error" showIcon title="处理失败" description={document.error_message} />}
             </Flex>
           ) : <Empty description="暂无文档信息" />}
         </Card>
+        {document?.latest_task && (
+          <Card title="最近一次异步任务">
+            <IngestionTaskStatus task={document.latest_task} detailed />
+          </Card>
+        )}
         <Card title="原文预览">
           {document ? <DocumentPreview document={document} /> : <Empty description="加载文档信息后显示原文" />}
         </Card>
@@ -196,12 +207,12 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
           <Flex vertical gap="middle">
             <Alert showIcon type={document?.status === 'failed' ? 'error' : isReady ? 'success' : 'info'}
               title={isReady ? '文档处理完成，可以查看分块'
-                : document?.status === 'failed' ? admin ? '文档处理失败，请先重试解析' : '文档处理失败' : '文档处理中，就绪后自动加载分块'}
+                : document?.status === 'failed' ? admin ? '文档处理失败，请先重试处理' : '文档处理失败' : '文档处理中，就绪后自动加载分块'}
               description="分块没有独立处理状态，本区域展示所属文档的处理状态。" />
             {isReady && (
               <Spin spinning={chunkStatsQuery.isFetching}>
                 {chunkStatsQuery.isError ? (
-                  <Alert type="error" showIcon title="分块统计加载失败"
+                  <Alert type="error" showIcon title="分块统计加载失败" description={chunkStatsQuery.error?.message}
                     action={<Button onClick={() => { void chunkStatsQuery.refetch() }}>重试统计</Button>} />
                 ) : (
                   <Descriptions title="分块统计" bordered size="small" column={{ xs: 1, sm: 2, lg: 4 }} items={[
@@ -213,7 +224,7 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
                 )}
               </Spin>
             )}
-            {chunksQuery.isError && isReady && <Alert type="error" showIcon title="分块列表加载失败"
+            {chunksQuery.isError && isReady && <Alert type="error" showIcon title="分块列表加载失败" description={chunksQuery.error?.message}
               action={<Button onClick={() => { void chunksQuery.refetch() }}>重试</Button>} />}
             <Table<ChunkListItemResponse> rowKey="id" columns={chunkColumns}
               dataSource={isReady ? chunksQuery.data?.items ?? [] : []}
@@ -240,7 +251,7 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
         open={selectedChunkId !== null && isReady} onCancel={() => setSelectedChunkId(null)}
         footer={null} width={900}>
         <Spin spinning={chunkDetailQuery.isFetching}>
-          {chunkDetailQuery.isError && <Alert type="error" showIcon title="分块详情加载失败"
+          {chunkDetailQuery.isError && <Alert type="error" showIcon title="分块详情加载失败" description={chunkDetailQuery.error?.message}
             action={<Button onClick={() => { void chunkDetailQuery.refetch() }}>重试</Button>} />}
           {chunkDetail && (
             <Flex vertical gap="middle">

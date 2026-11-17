@@ -43,36 +43,44 @@ class HybridRetriever:
         """
         两路并发召回 + RRF 融合 + 取 final Top-K。
 
-        任一路异常都退化为另一路结果，避免一处抖动阻断整个回答。
+        单路失败时可用另一侧的命中；没有命中且检索失败时交给调用方提示。
         """
-        vector_hits, keyword_hits = await asyncio.gather(
-            self._safe_search(VectorRetriever, query, recall_top_k, "vector", permission_tags),
-            self._safe_search(KeywordRetriever, query, recall_top_k, "keyword", permission_tags),
+        vector_result, keyword_result = await asyncio.gather(
+            self._search(VectorRetriever, query, recall_top_k, permission_tags),
+            self._search(KeywordRetriever, query, recall_top_k, permission_tags),
+            return_exceptions=True,
         )
+        results: list[list[RetrievedChunk]] = []
+        errors: list[Exception] = []
+        for label, result in (("vector", vector_result), ("keyword", keyword_result)):
+            if isinstance(result, Exception):
+                logger.warning("混合检索 %s 路失败", label, exc_info=result)
+                errors.append(result)
+                results.append([])
+            elif isinstance(result, BaseException):
+                raise result
+            else:
+                results.append(result)
+
+        vector_hits, keyword_hits = results
+        if errors and not (vector_hits or keyword_hits):
+            raise errors[0]
         return rrf_fuse(
             vector_hits=vector_hits,
             keyword_hits=keyword_hits,
             k=settings.rrf_k,
-            top_k=final_top_k
+            top_k=final_top_k,
         )
 
     @staticmethod
-    async def _safe_search(
+    async def _search(
         retriever_cls: type[VectorRetriever] | type[KeywordRetriever],
         query: str,
         top_k: int,
-        label: str,
         permission_tags: list[str] | None,
     ) -> list[RetrievedChunk]:
-        try:
-            async with AsyncSessionLocal() as session:
-                retriever = retriever_cls(session)
-                return await retriever.search(
-                    query, top_k, permission_tags=permission_tags
-                )
-        except Exception:
-            logger.exception("hybrid retrieve %s 路异常，降级为空结果", label)
-            return []
+        async with AsyncSessionLocal() as session:
+            return await retriever_cls(session).search(query, top_k, permission_tags=permission_tags)
 
 
 def rrf_fuse(

@@ -18,7 +18,7 @@ import { App as AntApp, Avatar, Button, Drawer, Dropdown, Layout, Menu } from 'a
 import { useQueryClient } from '@tanstack/react-query'
 import type { MenuProps } from 'antd'
 import { useEffect, useMemo, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 
 import { conversationListKey } from '@/api/chatQueries'
@@ -56,7 +56,7 @@ interface SidebarContentProps {
  */
 export interface WorkspaceOutletContext {
   question: string
-  setQuestion: (value: string) => void
+  setQuestion: Dispatch<SetStateAction<string>>
 }
 
 /**

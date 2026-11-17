@@ -13,7 +13,7 @@ export default function DocumentPreview({ document }: { document: DocumentRespon
   const mime = document.mime_type.split(';', 1)[0].trim().toLowerCase()
   const markdown = isMarkdownDocument(document)
   const text = useQuery({
-    queryKey: ['document-preview', document.id],
+    queryKey: ['document-preview', document.id, document.version, document.latest_task?.id],
     queryFn: ({ signal }) => api.documents.readText(document.id, { signal, silent: true }),
     enabled: markdown || mime === 'text/plain',
     retry: false,
@@ -49,7 +49,7 @@ export default function DocumentPreview({ document }: { document: DocumentRespon
 function BinaryPreview({ document, pdf }: { document: DocumentResponse; pdf: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null)
   const query = useQuery({
-    queryKey: ['document-preview', document.id, 'binary'],
+    queryKey: ['document-preview', document.id, document.version, document.latest_task?.id, 'binary'],
     queryFn: async ({ signal }) => {
       const blob = await api.documents.readPreview(document.id, { signal, silent: true })
       if (pdf) return blob

@@ -1,25 +1,32 @@
 """文档业务服务使用的上传类型校验。"""
 
 import hashlib
+from http import HTTPStatus
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import BackgroundTasks, UploadFile
+from fastapi import UploadFile
+from kombu.exceptions import KombuError
+from redis.exceptions import RedisError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.logging import get_logger
 
-from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
-from app.db.models import Document, DocumentChunk, DocumentStatus
+from app.core.exceptions import AppException, BadRequestError, ConflictError, NotFoundError, PermissionDeniedError, ValidationError
+from app.db.models import Document, DocumentChunk, DocumentStatus, IngestionTaskType, IngestionTask, IngestionTaskStatus
 from app.db.repositories.document_repo import DocumentRepository
 from app.db.repositories.chunk_repo import ChunkRepository, ChunkStats
 from app.ingestion.pipeline import ingest_document
 from app.storage.file_service import FileService, get_file_service
 from app.services.role_service import _normalize_tags
+from app.db.repositories.ingestion_task_repo import IngestionTaskRepository
+from app.ingestion.tasks import ingest_document_task, reindex_document_task
 
 logger = get_logger(__name__)
+
+_REINDEX_DUPLICATE_CONTENT = "文件内容已存在于其他文档，请选择不同内容的文件。"
 
 MIME_TO_EXTENSIONS: dict[str, set[str]] = {
     "application/pdf": {".pdf"},
@@ -42,8 +49,8 @@ EXTENSION_TO_MIME: dict[str, str] = {
 }
 
 
-def _resolve_mime_and_suffix(file: UploadFile) -> str:
-    """联合校验声明的 MIME 与后缀，返回带点的小写扩展名。
+def _resolve_mime_and_suffix(file: UploadFile) -> tuple[str, str]:
+    """联合校验声明的 MIME 与后缀，返回规范 MIME 和扩展名。
 
     缺失 MIME 或通用二进制 MIME 时按后缀判断；明确声明的 MIME
     必须与后缀一致。本函数不读取文件内容，不能用于验证真实文件格式。
@@ -55,12 +62,12 @@ def _resolve_mime_and_suffix(file: UploadFile) -> str:
 
     mime_type = (file.content_type or "").split(";", 1)[0].strip().lower()
     if mime_type in ("", "application/octet-stream"):
-        return extension
+        return expected_mime, extension
     if mime_type not in MIME_TO_EXTENSIONS:
         raise BadRequestError("不支持的文件 MIME 类型")
     if extension not in MIME_TO_EXTENSIONS[mime_type]:
         raise BadRequestError("文件 MIME 类型与扩展名不匹配")
-    return extension
+    return expected_mime, extension
 
 
 _DELETEABLE_STATUSES = frozenset(
@@ -75,18 +82,18 @@ class DocumentService:
         self._session = session
         self._document_repo = DocumentRepository(session)
         self._chunk_repo = ChunkRepository(session)
+        self._task_repo = IngestionTaskRepository(session)
         self._file_service = file_service if file_service is not None else get_file_service()
 
     async def upload(
         self,
         file: UploadFile,
-        background_tasks: BackgroundTasks,
         *,
         created_by: UUID | None = None,
         permission_tags: list[str] | None = None
     ) -> Document:
         """校验、按内容去重并上传；记录提交成功后才调度独立会话的流水线。"""
-        suffix = _resolve_mime_and_suffix(file)
+        mime_type, suffix = _resolve_mime_and_suffix(file)
         max_size = settings.upload_max_size_mb * 1024 * 1024
         content = await file.read(max_size + 1)
         if not content:
@@ -99,7 +106,6 @@ class DocumentService:
         if existing is not None:
             return existing
 
-        mime_type = EXTENSION_TO_MIME[suffix]
         object_key = await self._file_service.upload(
             content=content, file_hash=file_hash, suffix=suffix, mime_type=mime_type
         )
@@ -118,6 +124,7 @@ class DocumentService:
         )
         try:
             await self._document_repo.add(document)
+            task = await self._task_repo.create(document.id, IngestionTaskType.INGEST)
             await self._session.commit()
         except IntegrityError:
             await self._session.rollback()
@@ -129,8 +136,7 @@ class DocumentService:
             await self._session.rollback()
             raise
 
-        await self._session.refresh(document)
-        background_tasks.add_task(ingest_document, document.id)
+        await self._dispatch_ingestion(document, task)
         return document
 
 
@@ -216,7 +222,7 @@ class DocumentService:
     async def delete_document(self, document_id: UUID, admin_id: UUID) -> None:
         """先提交数据库删除，再尽力删除 COS；存储失败仅记录告警。"""
         if not admin_id:
-            raise PermissionError("删除需要管理员权限")
+            raise PermissionDeniedError("删除需要管理员权限")
         document = await self.get_document(document_id)
         if document.status not in _DELETEABLE_STATUSES:
             raise ConflictError("文档正在处理中，暂不能删除")
@@ -238,28 +244,30 @@ class DocumentService:
             )
 
 
-    async def retry(self, document_id: UUID, background_tasks: BackgroundTasks, admin_id: UUID | None) -> Document:
-        """清理失败文档的残余分块，提交重置状态后重新调度入库。"""
+    async def retry(self, document_id: UUID, admin_id: UUID | None) -> Document:
+        """按最近失败的任务类型重新调度，首次入库清理残余分块。"""
         if not admin_id:
-            raise PermissionError("重试需要管理员权限")
+            raise PermissionDeniedError("重试需要管理员权限")
         document = await self.get_document(document_id)
         if document.status != DocumentStatus.FAILED:
             raise ConflictError("仅失败的文档可以重试")
 
+        latest = await self._task_repo.get_latest_by_document(document_id)
+        task_type = IngestionTaskType(latest.task_type) if latest else IngestionTaskType.INGEST
+        status = DocumentStatus.PARSING if task_type == IngestionTaskType.REINDEX else DocumentStatus.UPLOADING
         try:
-            await self._chunk_repo.delete_chunks(document_id)
-            document = await self._document_repo.update_status(
-                document_id, DocumentStatus.UPLOADING, error_message=None
-            )
+            if task_type == IngestionTaskType.INGEST:
+                await self._chunk_repo.delete_chunks(document_id)
+            document = await self._document_repo.update_status(document_id, status, error_message=None)
             if document is None:
                 raise NotFoundError("文档不存在")
+            task = await self._task_repo.create(document.id, task_type)
             await self._session.commit()
         except Exception:
             await self._session.rollback()
             raise
 
-        await self._session.refresh(document)
-        background_tasks.add_task(ingest_document, document_id)
+        await self._dispatch_ingestion(document, task)
         return document
 
 
@@ -305,7 +313,7 @@ class DocumentService:
     ) -> Document:
         """admin 修改文档可见性标签。"""
         if not admin_id:
-            raise PermissionError("修改文档可见性需要管理员权限")
+            raise PermissionDeniedError("修改文档可见性需要管理员权限")
         doc = await self._document_repo.get_by_id(document_id)
         if doc is None:
             raise NotFoundError("文档不存在")
@@ -315,3 +323,98 @@ class DocumentService:
         await self._session.commit()
         await self._session.refresh(doc)
         return doc
+
+    async def reindex(
+        self,
+        document_id: UUID,
+        file: UploadFile
+    ) -> Document:
+        """用新文件替换源问答并触发增量重建。
+        
+        - 只允许 READY / FAILED 状态触发，避免与正在进行的 ingest 抢资源
+        - 文件 MIME 必须与原文档一致：避免「PDF 文档被 Markdown 覆盖」造成的预览 / 下载链路状态混乱
+        - 新文件覆盖到 COS 的同一个 object_key，version + 1 由 worker 在 reindex
+          成功后才提交，避免失败的话用户列表里看到版本号但内容没变
+        """
+        doc = await self._document_repo.get_by_id(document_id)
+        if doc is None:
+            raise NotFoundError("文档不存在")
+        if doc.status not in {DocumentStatus.READY, DocumentStatus.FAILED}:
+            raise ConflictError("文档正在处理中，请等待当前任务结束后再上传新版本。", code="document_processing")
+
+        mime_type, suffix = _resolve_mime_and_suffix(file)
+        if mime_type != doc.mime_type:
+            raise ValidationError(
+                f"新版本文件类型必须与原文档一致（当前为 {doc.mime_type}）"
+            )
+
+        content = await file.read()
+        max_bytes = settings.upload_max_size_mb * 1024 * 1024
+        if len(content) == 0:
+            raise ValidationError("上传文件为空")
+        if len(content) > max_bytes:
+            raise ValidationError(f"文件超过 {settings.upload_max_size_mb} MB")
+
+        new_hash = hashlib.sha256(content).hexdigest()
+        if new_hash == doc.file_hash:
+            # 内容完全一致没有重建必要，避免浪费 embedding 配额
+            raise ValidationError("文件内容与现有版本一致，无需重新索引")
+
+        if await self._document_repo.get_by_hash(new_hash) is not None:
+            raise ConflictError(_REINDEX_DUPLICATE_CONTENT)
+
+        new_object_key = await self._file_service.upload(
+            content=content,
+            file_hash=new_hash,
+            suffix=suffix,
+            mime_type=mime_type,
+        )
+
+        doc.file_hash = new_hash
+        doc.size = len(content)
+        doc.cos_object_key = new_object_key
+        doc.cos_bucket = self._file_service.bucket
+        doc.cos_region = self._file_service.region
+        doc.status = DocumentStatus.PARSING
+        doc.error_message = None
+        if file.filename:
+            doc.name = file.filename
+
+        try:
+            task = await self._task_repo.create(doc.id, IngestionTaskType.REINDEX)
+            await self._session.commit()
+        except IntegrityError as exc:
+            await self._session.rollback()
+            driver_error = exc.orig.__cause__
+            if getattr(driver_error, "constraint_name", None) == "ix_documents_file_hash":
+                raise ConflictError(_REINDEX_DUPLICATE_CONTENT) from exc
+            raise
+        await self._dispatch_ingestion(doc, task)
+        logger.info("document reindex scheduled: id=%s", document_id)
+        return doc
+
+    async def _dispatch_ingestion(self, document: Document, task: IngestionTask) -> None:
+        worker_task = reindex_document_task if task.task_type == IngestionTaskType.REINDEX else ingest_document_task
+        try:
+            worker_task.delay(str(document.id), str(task.id))
+        except (KombuError, RedisError, OSError) as exc:
+            logger.exception("文档任务投递失败: document_id=%s | task_id=%s", document.id, task.id)
+            message = "文档已保存，但后台任务队列暂不可用。请在文档列表点击「重试」。"
+            # 投递结果不明确时，与 worker 的领取操作竞争同一行锁。
+            current = await self._session.get(IngestionTask, task.id, populate_existing=True, with_for_update=True)
+            if current is None or current.status != IngestionTaskStatus.PENDING:
+                await self._session.rollback()
+                await self._session.refresh(document)
+                return
+            await self._task_repo.mark_failed(current.id, message)
+            await self._document_repo.update_status(document.id, DocumentStatus.FAILED, error_message=message)
+            await self._session.commit()
+            raise AppException(message, code="ingestion_queue_unavailable",
+                               http_status=HTTPStatus.SERVICE_UNAVAILABLE) from exc
+
+        await self._session.refresh(document)
+
+    async def get_lastest_task(self, document_id: UUID) -> IngestionTask | None:
+        return await self._task_repo.get_latest_by_document(document_id)
+
+        

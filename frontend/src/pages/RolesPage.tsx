@@ -22,6 +22,9 @@ export default function RolesPage() {
     client.invalidateQueries({ queryKey: roleListKey }),
     client.invalidateQueries({ queryKey: userListKey }),
   ])
+  const refreshPermissions = () => {
+    void refreshAccount().catch((error: Error) => message.warning(`已保存角色变更，权限刷新失败。${error.message}`))
+  }
   const close = () => { setCreating(false); setParams({}, { replace: true }) }
   const save = useMutation({
     mutationFn: (values: RoleCreate) => editing
@@ -33,7 +36,7 @@ export default function RolesPage() {
       close()
       message.success(editing ? '角色已更新' : '角色已创建')
       void refresh()
-      void refreshAccount().catch(() => {})
+      refreshPermissions()
     },
   })
   const remove = useMutation({
@@ -41,7 +44,7 @@ export default function RolesPage() {
     onSuccess: () => {
       message.success('角色已删除')
       void refresh()
-      void refreshAccount().catch(() => {})
+      refreshPermissions()
     },
   })
 
@@ -49,7 +52,7 @@ export default function RolesPage() {
     <section className="kb-stage">
       <StageHead eyebrow="ROLES" headline="角色管理" description="为角色分配标签，控制用户可读取和检索的文档。" />
       <Card title="角色列表" extra={<Button type="primary" onClick={() => setCreating(true)}>新建角色</Button>}>
-        {roles.error && <Alert showIcon type="error" title={roles.error.message}
+        {roles.error && <Alert showIcon type="error" title="角色列表加载失败" description={roles.error.message}
           action={<Button onClick={() => void roles.refetch()}>重试</Button>} />}
         <Table<RoleRead> rowKey="id" loading={roles.isFetching} dataSource={roles.data}
           pagination={false} scroll={{ x: 700 }} columns={[

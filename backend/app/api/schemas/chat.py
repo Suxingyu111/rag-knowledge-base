@@ -115,6 +115,8 @@ class MessageRead(BaseModel):
     verify_result: VerifyResultRead | None = None
     trace_id: str | None = None
     trace_url: str | None = None
+    # 语义缓存：True 表示本条 assistant 消息来自缓存命中（跳过了图和LLM）
+    cache_hit: bool = False
 
     @classmethod
     def from_orm(cls, message) -> "MessageRead":
@@ -132,6 +134,7 @@ class MessageRead(BaseModel):
             query_route=_parse_query_route(message.extra_metadata) if is_assistant else None,
             agent_steps=_parse_agent_steps(message.extra_metadata) if is_assistant else None,
             verify_result=_parse_verify_result(message.extra_metadata) if is_assistant else None,
+            cache_hit=_parse_cache_hit(message.extra_metadata) if is_assistant else False,
         )
 
 
@@ -232,3 +235,13 @@ def _parse_trace_id(metadata: dict | None) -> str | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     return raw
+
+def _parse_cache_hit(metadata: dict | None) -> bool:
+    """从 messages.extra_metadata 中提取 cache_hit 标记。
+    
+    历史消息没有该字段：按 False 处理。
+    """
+    if not metadata:
+        return False
+    raw = metadata.get("cache_hit")
+    return bool(raw)

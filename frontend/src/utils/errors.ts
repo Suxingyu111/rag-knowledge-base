@@ -77,7 +77,7 @@ const STATUS_MESSAGE_MAP: Record<number, string> = {
   415: '不支持的内容类型',
   422: '请求参数校验失败',
   429: '请求过于频繁，请稍后再试',
-  500: '服务内部错误',
+  500: '服务处理请求时发生异常，请稍后重试',
   501: '服务暂未实现该功能',
   502: '服务网关异常，请稍后重试',
   503: '服务暂时不可用，请稍后重试',
@@ -406,7 +406,7 @@ export function normalizeApiError(
   const details = resolveDetails(payload)
   const requestId = resolveRequestId(payload, response)
   const rawMessage = resolveRawMessage(payload)
-  const message = resolveUserMessage({
+  const summary = resolveUserMessage({
     rawMessage,
     status,
     canceled,
@@ -414,6 +414,10 @@ export function normalizeApiError(
     network,
     error,
   })
+
+  const fieldErrors = status === 422 ? formatValidationDetails(details) : undefined
+  const description = fieldErrors ? `${summary}：${fieldErrors}` : summary
+  const message = requestId ? `${description}（错误编号：${requestId}）` : description
 
   const request = context.request
   const requestOptions = context.options
@@ -575,6 +579,33 @@ function resolveDetails(
   return undefined
 }
 
+const VALIDATION_FIELD_LABELS: Record<string, string> = {
+  username: '账号', password: '密码', display_name: '显示名称',
+  question: '问题', title: '标题', name: '名称', description: '说明',
+  file: '文件', permission_tags: '权限标签', role_ids: '角色',
+  dataset_name: '评测集', status: '状态', page: '页码', page_size: '每页条数',
+  offset: '偏移量', limit: '返回条数', conversation_id: '会话 ID',
+  document_id: '文档 ID', chunk_id: '分块 ID', run_id: '评测 ID', item_id: '样本 ID',
+  bad_case_category: '异常归因', bad_case_note: '评估备注',
+}
+
+function formatValidationDetails(details: unknown): string | undefined {
+  if (!Array.isArray(details)) return undefined
+  const fields = new Set<string>()
+  for (const detail of details) {
+    if (!isRecord(detail) || !Array.isArray(detail.loc)) continue
+    const reason = readString(detail, ['msg'])
+    if (!reason || !normalizeMessage(reason)) continue
+    const path = detail.loc.slice(1)
+    const field = path.map((part) => typeof part === 'number' ? `第 ${part + 1} 项`
+      : typeof part === 'string' && /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(part)
+        ? VALIDATION_FIELD_LABELS[part] ?? part : '').filter(Boolean).join(' › ')
+    fields.add(field ? `${field}：${reason}` : reason)
+  }
+  const summary = [...fields].slice(0, 4).join('；')
+  return summary && fields.size > 4 ? `${summary}；另有 ${fields.size - 4} 项` : summary || undefined
+}
+
 function resolveRequestId(
   payload: Record<string, unknown> | string | undefined,
   response?: Response,
@@ -586,7 +617,7 @@ function resolveRequestId(
       'trace_id',
       'traceId',
     ])
-    if (requestId) {
+    if (requestId && /^[a-zA-Z0-9_-]{1,80}$/.test(requestId)) {
       return requestId
     }
   }
@@ -598,7 +629,7 @@ function resolveRequestId(
       'x-correlation-id',
     ]) {
       const value = response.headers.get(header)
-      if (value) {
+      if (value && /^[a-zA-Z0-9_-]{1,80}$/.test(value)) {
         return value
       }
     }

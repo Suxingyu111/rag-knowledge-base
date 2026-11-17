@@ -1,6 +1,6 @@
 import { DeleteOutlined, DownOutlined, MessageOutlined } from '@ant-design/icons'
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
-import { Button, Popconfirm, Spin } from 'antd'
+import { Alert, Button, Popconfirm, Spin } from 'antd'
 import { useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 
@@ -85,9 +85,11 @@ export default function ConversationSidebar({
         <div className="kb-conversations-list">
           {list.isPending && <Spin size="small" />}
           {list.isError && (
-            <Button type="text" size="small" onClick={() => { void list.refetch() }}>
-              加载失败，重试
-            </Button>
+            <Alert type="error" title={list.isFetchNextPageError ? '更多会话加载失败' : '会话列表加载失败'}
+              description={list.error.message} action={<Button size="small" onClick={() => {
+                if (list.isFetchNextPageError) void list.fetchNextPage()
+                else void list.refetch()
+              }}>重试</Button>} />
           )}
           {list.isSuccess && !items.length && <span className="kb-conversations-empty">暂无会话</span>}
           {items.map(({ id, title }) => {
@@ -121,7 +123,7 @@ export default function ConversationSidebar({
               </div>
             )
           })}
-          {list.hasNextPage && (
+          {list.hasNextPage && !list.isFetchNextPageError && (
             <Button type="text" size="small" loading={list.isFetching} onClick={() => { void list.fetchNextPage() }}>
               加载更多
             </Button>

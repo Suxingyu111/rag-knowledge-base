@@ -20,7 +20,7 @@ export default function UsersPage() {
   const client = useQueryClient()
   const users = useQuery({
     queryKey: [...userListKey, page],
-    queryFn: ({ signal }) => api.get<UserPage>('/users', { signal, query: { page, page_size: PAGE_SIZE } }),
+    queryFn: ({ signal }) => api.get<UserPage>('/users', { signal, query: { page, page_size: PAGE_SIZE }, silent: true }),
   })
   const roles = useQuery({ ...roleListQuery, enabled: editor !== null })
   const remove = useMutation({
@@ -36,7 +36,7 @@ export default function UsersPage() {
     <section className="kb-stage">
       <StageHead eyebrow="USERS" headline="用户管理" description="管理账号状态、密码和分配的角色。" />
       <Card title="用户列表" extra={<Button type="primary" onClick={() => setEditor('new')}>新建用户</Button>}>
-        {users.error && <Alert showIcon type="error" title="用户加载失败"
+        {users.error && <Alert showIcon type="error" title="用户列表加载失败" description={users.error.message}
           action={<Button onClick={() => void users.refetch()}>重试</Button>} />}
         <Table<UserRead> rowKey="id" loading={users.isFetching} dataSource={users.data?.items ?? []}
           scroll={{ x: 730 }} pagination={{ current: page, pageSize: PAGE_SIZE, total: users.data?.total,
@@ -64,15 +64,15 @@ export default function UsersPage() {
           ]} />
       </Card>
       {editor && <UserEditor key={editor === 'new' ? 'new' : editor.id} user={editor === 'new' ? null : editor}
-        roles={roles.data} rolesFailed={roles.isError} retryRoles={() => void roles.refetch()} onClose={() => setEditor(null)} />}
+        roles={roles.data} rolesError={roles.error} retryRoles={() => void roles.refetch()} onClose={() => setEditor(null)} />}
     </section>
   )
 }
 
-function UserEditor({ user, roles, rolesFailed, retryRoles, onClose }: {
+function UserEditor({ user, roles, rolesError, retryRoles, onClose }: {
   user: UserRead | null
   roles?: RoleRead[]
-  rolesFailed: boolean
+  rolesError: Error | null
   retryRoles: () => void
   onClose: () => void
 }) {
@@ -83,8 +83,8 @@ function UserEditor({ user, roles, rolesFailed, retryRoles, onClose }: {
   const refreshIfSelf = (id: string) => {
     const { account, token } = useAuthStore.getState()
     if (id === account?.user.id) {
-      void refreshAccount().catch(() => {
-        if (useAuthStore.getState().token === token) useAuthStore.getState().clearSession()
+      void refreshAccount().catch((error: Error) => {
+        if (useAuthStore.getState().token === token) message.warning(`已保存用户设置，权限刷新失败。${error.message}`)
       })
     }
   }
@@ -107,13 +107,13 @@ function UserEditor({ user, roles, rolesFailed, retryRoles, onClose }: {
   })
   const busy = create.isPending || update.isPending || assign.isPending
   const options = (roles ?? []).map((role) => ({ value: role.id, label: role.name }))
-  const roleSelect = <Select mode="multiple" options={options} loading={!roles && !rolesFailed}
+  const roleSelect = <Select mode="multiple" options={options} loading={!roles && !rolesError}
     disabled={!roles || busy} placeholder="选择角色" optionFilterProp="label" />
 
   return (
     <Modal title={user ? `编辑用户 · ${user.username}` : '新建用户'} open footer={null}
       onCancel={onClose} closable={!busy} mask={{ closable: !busy }} keyboard={!busy}>
-      {rolesFailed && <Alert type="warning" showIcon title="角色列表加载失败"
+      {rolesError && <Alert type="warning" showIcon title="角色列表加载失败" description={rolesError.message}
         action={<Button onClick={retryRoles}>重试</Button>} />}
       {user ? (
         <Space orientation="vertical" size="large" style={{ width: '100%' }}>

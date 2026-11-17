@@ -1,7 +1,7 @@
 import { ArrowUpOutlined, DesktopOutlined, UserOutlined } from '@ant-design/icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Input, Space, Spin, Tag, Tooltip, Typography } from 'antd'
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useOutletContext, useSearchParams } from 'react-router-dom'
 
 import { api, isApiError } from '@/api/client'
@@ -16,7 +16,11 @@ import { conversationListKey, historyKey } from '@/api/chatQueries'
 import type { WorkspaceOutletContext } from '@/layouts/BasicLayout'
 import './ChatPage.css'
 
-function MessageBubble({ role, children }: { role: MessageRead['role']; children: ReactNode }) {
+function MessageBubble({ role, cacheHit, children }: {
+  role: MessageRead['role']
+  cacheHit?: boolean
+  children: ReactNode
+}) {
   const label = role === 'user' ? '你' : role === 'assistant' ? '知源' : '系统'
 
   return (
@@ -26,6 +30,7 @@ function MessageBubble({ role, children }: { role: MessageRead['role']; children
       </span>
       <div className="kb-chat-bubble">
         <strong className="kb-chat-sender">{label}</strong>
+        {role === 'assistant' && cacheHit === true && <div><Tag color="success">缓存命中</Tag></div>}
         {children}
       </div>
     </article>
@@ -139,6 +144,7 @@ export function ChatPage() {
   const turns = useChatStore((state) => state.turns[conversationId])
   const pending = turns?.some((turn) => turn.pending) ?? false
   const creating = useChatStore((state) => state.creating)
+  const [rateLimitNotice, setRateLimitNotice] = useState<{ accountId: string; message: string }>()
   const messages = useRef<HTMLDivElement>(null)
   const followLatest = useRef(true)
   const queryClient = useQueryClient()
@@ -197,8 +203,14 @@ export function ChatPage() {
     if (useAuthStore.getState().account?.user.id !== accountId) return
     setQuestion('')
     followLatest.current = true
-    await useChatStore.getState().send(id, text)
+    setRateLimitNotice(undefined)
+    const rateLimitMessage = await useChatStore.getState().send(id, text)
     if (useAuthStore.getState().account?.user.id !== accountId) return
+    if (rateLimitMessage) {
+      setQuestion((draft) => draft || question)
+      setRateLimitNotice({ accountId, message: rateLimitMessage })
+      return
+    }
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: historyKey(id) }),
       queryClient.invalidateQueries({ queryKey: conversationListKey }),
@@ -223,7 +235,7 @@ export function ChatPage() {
               action={<Button onClick={() => { void history.refetch() }}>重试</Button>} />
           )}
           {saved.map((item) => (
-            <MessageBubble key={item.id} role={item.role}>
+            <MessageBubble key={item.id} role={item.role} cacheHit={item.cache_hit}>
               {item.role === 'assistant'
                 ? (
                   <>
@@ -246,7 +258,7 @@ export function ChatPage() {
                 </MessageBubble>
               )}
               {(!turn.answerId || !savedIds.has(turn.answerId)) && (turn.answer || turn.pending || turn.queryRoute || !!turn.agentSteps?.length || turn.traceId || turn.traceUrl) && (
-                <MessageBubble role="assistant">
+                <MessageBubble role="assistant" cacheHit={turn.cacheHit}>
                   <AgentRetrievalDetails steps={turn.agentSteps} />
                   <QueryRouteDetails result={turn.queryRoute} />
                   <ContextCheck sufficient={turn.contextSufficient} />
@@ -275,6 +287,9 @@ export function ChatPage() {
       </div>
 
       <div className="kb-composer-shell">
+        {rateLimitNotice?.accountId === accountId && (
+          <Alert type="warning" showIcon title="发送频率受限" description={rateLimitNotice.message} />
+        )}
         <Input.TextArea
           aria-label="向知识库提问"
           autoSize={{ minRows: 2, maxRows: 6 }}

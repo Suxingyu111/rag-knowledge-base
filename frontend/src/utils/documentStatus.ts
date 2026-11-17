@@ -1,4 +1,4 @@
-import type { DocumentStatus } from '../client/types.gen'
+import type { DocumentResponse, DocumentStatus } from '../client/types.gen'
 
 /** 颜色使用 Ant Design Tag 的预设色，可直接传给 color 属性。 */
 export type DocumentStatusInfo = Readonly<{
@@ -40,7 +40,12 @@ export function getDocumentStatusColor(status: string | null | undefined): strin
   return getDocumentStatusInfo(status).color
 }
 
-/** 就绪或失败表示本次处理已结束，可停止轮询文档状态。 */
+export function isDocumentProcessing(document: DocumentResponse): boolean {
+  const taskStatus = document.latest_task?.status
+  return taskStatus === 'pending' || taskStatus === 'running' || !isTerminalStatus(document.status)
+}
+
+/** 就绪或失败表示文档处理阶段已结束。 */
 export function isTerminalStatus(status: string | null | undefined): boolean {
   return status === 'ready' || status === 'failed'
 }

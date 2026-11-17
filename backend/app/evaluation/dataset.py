@@ -53,6 +53,8 @@ def load_dataset(name: str) -> list[EvaluationCase]:
                 raise ValidationError(
                     f"评测集 {name} 第 {line_no} 行 JSON 非法：{exc.msg}"
                 ) from exc
+            if not isinstance(data, dict):
+                raise ValidationError(f"评测集 {name} 第 {line_no} 行必须是 JSON 对象")
             cases.append(_parse_case(data, line_no=line_no, dataset=name))
     return cases
 

@@ -4,7 +4,7 @@ import json
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Query, Response, UploadFile, Form
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, Form
 from fastapi.responses import PlainTextResponse, RedirectResponse
 
 from app.api.deps import DbSession
@@ -16,15 +16,34 @@ from app.api.schemas.documents import (
     DocumentListResponse,
     DocumentResponse,
     DocumentStatusResponse,
+    IngestionTaskRead,
 )
-from app.db.models import DocumentStatus
+from app.db.models import DocumentStatus, Document
 from app.services.document_service import DocumentService
 from app.api.deps import CurrentUser, CurrentAdmin
 from app.services.permission_service import compute_user_permission_tags
 from app.core.exceptions import BadRequestError
 from app.api.schemas.documents import DocumentPermissionTagsUpdate
+from app.api.deps import RateLimited
+
 
 router = APIRouter(prefix="/documents", tags=["文档"])
+
+
+async def _to_document_read(
+    document: Document, service: DocumentService
+) -> DocumentResponse:
+    """组装 DocumentRead 附带 latest_task，前端轮询时直接展示任务进度卡片。"""
+    latest = await service.get_lastest_task(document.id)
+    return DocumentResponse.model_validate(
+        {
+            **{c.name: getattr(document, c.name) for c in document.__table__.columns},
+            "version": document.verson,
+            "latest_task": IngestionTaskRead.model_validate(latest)
+            if latest is not None
+            else None,
+        }
+    )
 
 
 def get_document_service(session: DbSession) -> DocumentService:
@@ -44,8 +63,8 @@ DocumentServiceDep = Annotated[DocumentService, Depends(get_document_service)]
 )
 async def upload_document(
     admin: CurrentAdmin,
+    _rate_limit: RateLimited,
     service: DocumentServiceDep,
-    background_tasks: BackgroundTasks,
     file: Annotated[UploadFile, File(description="PDF、DOCX、Markdown、TXT 或 HTML 文件")],
     permission_tags: str | None = Form(
         default=None,
@@ -61,8 +80,8 @@ async def upload_document(
         if not isinstance(parsed, list) or any(not isinstance(tag, str) or not tag.strip() for tag in parsed):
             raise BadRequestError("permission_tags 必须是由非空字符串组成的 JSON 数组")
         tags = parsed
-    document = await service.upload(file, background_tasks, created_by=admin.id, permission_tags=tags)
-    return DocumentResponse.model_validate(document)
+    document = await service.upload(file, created_by=admin.id, permission_tags=tags)
+    return await _to_document_read(document, service)
 
 
 @router.get(
@@ -82,7 +101,7 @@ async def list_documents(
         status=status, offset=offset, limit=limit, permission_tags=compute_user_permission_tags(user),
     )
     return DocumentListResponse(
-        items=[DocumentResponse.model_validate(document) for document in documents],
+        items=[await _to_document_read(document, service) for document in documents],
         total=total,
         offset=offset,
         limit=limit,
@@ -100,7 +119,8 @@ async def get_document(
     document_id: UUID,
     service: DocumentServiceDep
 ) -> DocumentResponse:
-    return DocumentResponse.model_validate(await service.get_document(document_id=document_id, permission_tags=compute_user_permission_tags(user)))
+    document = await service.get_document(document_id=document_id, permission_tags=compute_user_permission_tags(user))
+    return await _to_document_read(document, service)
 
 
 @router.get(
@@ -215,9 +235,9 @@ async def retry_document(
     admin: CurrentAdmin,
     document_id: UUID,
     service: DocumentServiceDep,
-    background_tasks: BackgroundTasks,
 ) -> DocumentResponse:
-    return DocumentResponse.model_validate(await service.retry(document_id, background_tasks, admin.id))
+    document = await service.retry(document_id, admin.id)
+    return await _to_document_read(document, service)
 
 
 @router.get(
@@ -286,4 +306,26 @@ async def update_permission_tags(
     document = await service.update_permission_tags(
         document_id, payload.permission_tags, admin.id
     )
-    return DocumentResponse.model_validate(document)
+    return await _to_document_read(document, service)
+
+
+@router.post(
+    "/{document_id}/reindex",
+    response_model=DocumentResponse,
+    operation_id="reindexDocument",
+)
+async def reindex_document(
+    _: CurrentAdmin,
+    _rate_limit: RateLimited,
+    document_id: UUID,
+    session: DbSession,
+    file: UploadFile = File(
+        ..., description="新版本文件（MIME 必须与原文档一致）"
+    )
+) -> DocumentResponse:
+    """上传新版本文件，触发按 chunk_hash 对齐的增量重建。"""
+    service = DocumentService(session)
+    document = await service.reindex(document_id, file)
+    return await _to_document_read(document, service)
+
+

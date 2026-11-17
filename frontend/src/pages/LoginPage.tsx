@@ -11,6 +11,7 @@ import './LoginPage.css'
 
 export default function LoginPage() {
   const account = useAuthStore((state) => state.account)
+  const sessionNotice = useAuthStore((state) => state.sessionNotice)
   const [params] = useSearchParams()
   const mutation = useMutation({
     mutationFn: login,
@@ -29,6 +30,7 @@ export default function LoginPage() {
         <h1 id="kb-login-title">登录知识库</h1>
         <Form<LoginRequest> layout="vertical" disabled={mutation.isPending}
           onFinish={(values) => mutation.mutate({ ...values, username: values.username.trim() })}>
+          {!mutation.error && sessionNotice && <Alert className="kb-sign-in-error" showIcon type="warning" title={sessionNotice} />}
           {mutation.error && <Alert className="kb-sign-in-error" showIcon type="error" title={mutation.error.message} />}
           <Form.Item name="username" label="账号" rules={[{ required: true, whitespace: true, message: '请输入账号' }]}>
             <Input autoFocus autoComplete="username" size="large" />

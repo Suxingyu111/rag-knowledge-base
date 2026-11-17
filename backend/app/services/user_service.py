@@ -2,10 +2,10 @@ from collections.abc import Sequence
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from app. core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.core.security import hash_password
-from app.db.models import User, UserStatus
-from app.db. repositories. role_repo import RoleRepository
+from app.db.models import Role, User, UserStatus
+from app.db.repositories.role_repo import RoleRepository
 from app.db.repositories.user_repo import UserRepository
 
 
@@ -46,6 +46,7 @@ class UserService:
         )
         if role_ids:
             roles = await self.role_repo.get_many(list(role_ids))
+            self._ensure_roles_exist(role_ids, roles)
             user.roles = roles
         await self.user_repo.add(user)
         await self.session.commit()
@@ -78,11 +79,17 @@ class UserService:
     async def set_roles(self, user_id: UUID, role_ids: Sequence[UUID]) -> User:
         user = await self.get_user(user_id)
         roles = await self.role_repo.get_many(list(role_ids))
+        self._ensure_roles_exist(role_ids, roles)
         await self.user_repo.set_roles(user, roles)
         await self.session.commit()
         await self.session.refresh(user, attribute_names=["roles"])
         return user
 
+
+    @staticmethod
+    def _ensure_roles_exist(role_ids: Sequence[UUID], roles: Sequence[Role]) -> None:
+        if set(role_ids) - {role.id for role in roles}:
+            raise ValidationError("部分所选角色已不存在，请刷新角色列表后重新选择。")
 
     async def delete_user(self, user_id: UUID) -> None:
         user = await self.get_user(user_id)

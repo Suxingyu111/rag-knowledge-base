@@ -20,7 +20,7 @@ export default function DocumentPermissionSelect({ id, roles, value, onChange, d
         : '留空时，所有已登录用户可查看。'}
       validateStatus={roles.isError ? 'error' : undefined}
       help={roles.isError && (
-        <span>角色标签加载失败。<Button type="link" size="small" onClick={() => void roles.refetch()}>重试</Button></span>
+        <span>角色标签加载失败。{roles.error?.message}<Button type="link" size="small" onClick={() => void roles.refetch()}>重试</Button></span>
       )}
     >
       <Select

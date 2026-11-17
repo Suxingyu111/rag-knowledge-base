@@ -1,25 +1,36 @@
 import { DeleteOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
-import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, App, Button, Card, Empty, Flex, Form, Modal, Popconfirm, Space, Table, Tag, Tooltip, Typography, Upload } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { useState } from 'react'
 import { generatePath, Link } from 'react-router-dom'
 
 import { useRolePermissionTags } from '@/api/accessManagement'
-import { api } from '@/api/client'
-import type { DocumentListResponse, DocumentResponse, DocumentStatus, DocumentStatusResponse } from '@/client/types.gen'
+import { api, handleApiError, isApiError } from '@/api/client'
+import type { DocumentListResponse, DocumentResponse, DocumentStatus } from '@/client/types.gen'
+import IngestionTaskStatus from '@/components/IngestionTaskStatus'
 import DocumentPermissionSelect from '@/components/DocumentPermissionSelect'
 import { PermissionTags } from '@/components/PermissionTags'
 import { selectIsAdmin, useAuthStore } from '@/stores/authStore'
 import StageHead from '@/components/StageHead'
 import { ROUTE_PATHS } from '@/routes/paths'
-import { getDocumentStatusInfo, isTerminalStatus } from '@/utils/documentStatus'
+import { getDocumentStatusInfo, isDocumentProcessing } from '@/utils/documentStatus'
 
 // 与 DocumentService._DELETEABLE_STATUSES 保持一致；后端仍负责最终校验。
 const DELETEABLE_STATUSES: ReadonlySet<DocumentStatus> = new Set(['ready', 'failed', 'uploading'])
 const PAGE_SIZE = 20
 const POLL_INTERVAL = 2_000
 const DOCUMENTS_KEY = ['documents'] as const
+const FILE_ACCEPT = '.pdf,.docx,.md,.markdown,.txt,.html,.htm'
+const VERSION_FILE_ACCEPT: Record<string, string> = {
+  'application/pdf': '.pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'text/markdown': '.md,.markdown',
+  'text/x-markdown': '.md,.markdown',
+  'text/plain': '.txt',
+  'text/html': '.html,.htm',
+  'application/xhtml+xml': '.html,.htm',
+}
 
 
 const FILE_TYPE_LABELS: Record<string, string> = {
@@ -45,6 +56,8 @@ export function DocumentsPage() {
   const [page, setPage] = useState(1)
   const [uploadOpen, setUploadOpen] = useState(false)
   const [file, setFile] = useState<File | null>(null)
+  const [versionDocument, setVersionDocument] = useState<DocumentResponse | null>(null)
+  const [versionFile, setVersionFile] = useState<File | null>(null)
   const [tags, setTags] = useState<string[]>([])
   const admin = useAuthStore(selectIsAdmin)
   const roleTags = useRolePermissionTags(admin && uploadOpen)
@@ -61,27 +74,13 @@ export function DocumentsPage() {
       signal,
       silent: true,
     }),
+    refetchInterval: ({ state }) => state.status !== 'error' && state.data?.items.some(isDocumentProcessing)
+      ? POLL_INTERVAL : false,
     staleTime: 0,
   })
-  const documents = listQuery.data?.items ?? []
-  const statusQueries = useQueries({
-    queries: documents.map((document) => ({
-      queryKey: ['document-status', document.id, document.updated_at],
-      queryFn: ({ signal }: { signal: AbortSignal }) => api.get<DocumentStatusResponse>(
-        `/documents/${encodeURIComponent(document.id)}/status`, { signal, silent: true },
-      ),
-      enabled: !isTerminalStatus(document.status),
-      refetchInterval: (query: { state: { data?: DocumentStatusResponse; status: string } }) =>
-        query.state.status === 'error' || isTerminalStatus(query.state.data?.status)
-          ? false : POLL_INTERVAL,
-      retry: 1,
-    })),
-  })
-  const rows = documents.map((document, index) => {
-    const status = statusQueries[index]?.data
-    return status && Date.parse(status.updated_at) >= Date.parse(document.updated_at)
-      ? { ...document, ...status } : document
-  })
+  const rows = listQuery.data?.items ?? []
+  const versionTarget = rows.find((item) => item.id === versionDocument?.id)
+  const versionAccept = versionDocument ? VERSION_FILE_ACCEPT[versionDocument.mime_type] : undefined
 
   async function refreshDocuments() {
     // 前缀匹配所有分页缓存，包括当前未挂载的列表查询。
@@ -89,12 +88,12 @@ export function DocumentsPage() {
   }
 
   const uploadMutation = useMutation({
-    mutationFn: ({ file, tags }: { file: File; tags: string[] }) => api.documents.upload(file, tags),
+    mutationFn: ({ file, tags }: { file: File; tags: string[] }) => api.documents.upload(file, tags, { silent: true }),
     onSuccess: async (document, { file, tags }) => {
       closeUpload()
       if ([...tags].sort().join('\0') !== [...(document.permission_tags ?? [])].sort().join('\0')) {
         message.warning('检测到相同文件，保留已有文档的标签。可在文档详情中修改。')
-      } else if (document.name !== file.name || documents.some((item) => item.id === document.id)) {
+      } else if (document.name !== file.name || rows.some((item) => item.id === document.id)) {
         message.info(`相同内容已存在，复用文档「${document.name}」，不会新增记录`)
       } else {
         message.success(`文档已接收：${document.name}（相同内容自动去重）`)
@@ -102,18 +101,19 @@ export function DocumentsPage() {
       setPage(1)
       await refreshDocuments()
     },
+    onError: (error) => {
+      if (isApiError(error) && error.code === 'ingestion_queue_unavailable') void refreshDocuments()
+    },
   })
   const deleteMutation = useMutation({
     mutationFn: (documentId: string) => {
       const document = rows.find((record) => record.id === documentId)
       if (!document || !DELETEABLE_STATUSES.has(document.status)) {
-        throw new Error('文档正在处理中，暂不能删除')
+        throw handleApiError(new Error('文档状态已变更，请刷新列表后再删除。'))
       }
       return api.documents.remove(documentId)
     },
-    onSuccess: async (_, documentId) => {
-      await queryClient.cancelQueries({ queryKey: ['document-status', documentId] })
-      queryClient.removeQueries({ queryKey: ['document-status', documentId] })
+    onSuccess: async () => {
       message.success('文档已删除')
       if (rows.length === 1 && page > 1) setPage(page - 1)
       await refreshDocuments()
@@ -122,15 +122,30 @@ export function DocumentsPage() {
   })
   const retryMutation = useMutation({
     mutationFn: (documentId: string) => api.documents.retry(documentId),
-    onSuccess: async (_, documentId) => {
-      await queryClient.cancelQueries({ queryKey: ['document-status', documentId] })
-      queryClient.removeQueries({ queryKey: ['document-status', documentId] })
-      message.success('已重新开始处理')
+    onSuccess: async () => {
+      message.success('已重新提交文档处理任务')
       await refreshDocuments()
     },
     onError: () => { void refreshDocuments() },
   })
-  const busy = deleteMutation.isPending || retryMutation.isPending
+  const versionMutation = useMutation({
+    mutationFn: ({ documentId, file }: { documentId: string; file: File }) => api.documents.reindex(documentId, file),
+    onSuccess: async (document) => {
+      setVersionDocument(null)
+      setVersionFile(null)
+      message.success('新文件已接收，索引重建完成后更新版本号')
+      queryClient.setQueryData(['documents', 'detail', document.id], document)
+      await refreshDocuments()
+    },
+    onError: () => { void refreshDocuments() },
+  })
+  const busy = deleteMutation.isPending || retryMutation.isPending || versionMutation.isPending
+  const versionError = isApiError(versionMutation.error) ? versionMutation.error : undefined
+  const versionErrorTitle = versionError?.status === 429 ? '上传频率受限'
+    : versionError?.code === 'conflict' ? '文件内容冲突' : '提交新版本失败'
+  const versionFileError = versionFile?.size === 0 ? '上传文件不能为空'
+    : versionFile && versionAccept && !versionAccept.split(',').some((suffix) => versionFile.name.toLowerCase().endsWith(suffix))
+      ? '请选择与原文档类型一致的文件' : undefined
   const columns: ColumnsType<DocumentResponse> = [
     {
       title: '文档名称 / ID',
@@ -175,7 +190,13 @@ export function DocumentsPage() {
       ),
     },
     {
-      title: '处理状态 / 失败原因',
+      title: '版本',
+      key: 'version',
+      width: 90,
+      render: (_, record) => `v${record.version ?? 1}`,
+    },
+    {
+      title: '处理状态 / 最近任务',
       key: 'status',
       width: 260,
       render: (_, record) => {
@@ -183,13 +204,14 @@ export function DocumentsPage() {
         return (
           <Flex vertical align="start" gap={4}>
             <Tag color={info.color}>{info.text}</Tag>
-            {record.error_message && (
+            {record.latest_task && <IngestionTaskStatus task={record.latest_task} />}
+            {(record.error_message || record.latest_task?.error_message) && (
               <Typography.Text
                 type="danger"
-                ellipsis={{ tooltip: record.error_message }}
+                ellipsis={{ tooltip: record.error_message ?? record.latest_task?.error_message }}
                 style={{ maxWidth: 230, fontSize: 12 }}
               >
-                {record.error_message}
+                {record.error_message ?? record.latest_task?.error_message}
               </Typography.Text>
             )}
           </Flex>
@@ -217,7 +239,7 @@ export function DocumentsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 190,
+      width: 290,
       fixed: 'right',
       render: (_, record) => {
         const deletable = DELETEABLE_STATUSES.has(record.status)
@@ -227,11 +249,23 @@ export function DocumentsPage() {
           : busy ? '正在提交文档操作，请稍候。' : undefined
 
         return (
-          <Space>
+          <Space wrap>
+            <Tooltip title={isDocumentProcessing(record) ? '文档正在处理中，请等待任务结束' : undefined}>
+              <span>
+                <Button size="small" icon={<UploadOutlined />} disabled={busy || isDocumentProcessing(record)}
+                  onClick={() => {
+                    versionMutation.reset()
+                    setVersionFile(null)
+                    setVersionDocument(record)
+                  }}>
+                  上传新版本
+                </Button>
+              </span>
+            </Tooltip>
             <Button
               size="small"
               icon={<ReloadOutlined />}
-              disabled={record.status !== 'failed' || busy}
+              disabled={record.status !== 'failed' || isDocumentProcessing(record) || busy}
               loading={retryMutation.isPending && retryMutation.variables === record.id}
               onClick={() => retryMutation.mutate(record.id)}
             >
@@ -276,7 +310,7 @@ export function DocumentsPage() {
       />
 
       <Flex vertical gap="large">
-        {admin && <div><Button type="primary" icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>上传文档</Button></div>}
+        {admin && <div><Button type="primary" icon={<UploadOutlined />} onClick={() => { uploadMutation.reset(); setUploadOpen(true) }}>上传文档</Button></div>}
         {admin && <Modal
           title="上传文档" open={uploadOpen} onCancel={closeUpload} okText="上传"
           confirmLoading={uploadMutation.isPending} okButtonProps={{ disabled: !file || !roleTags.isSuccess }}
@@ -285,8 +319,13 @@ export function DocumentsPage() {
           onOk={() => { if (file && roleTags.isSuccess && !uploadMutation.isPending) uploadMutation.mutate({ file, tags }) }}
         >
           <Form layout="vertical" disabled={uploadMutation.isPending}>
+            {uploadMutation.error && <Alert
+              type="error" showIcon
+              title={isApiError(uploadMutation.error) && uploadMutation.error.status === 429 ? '上传频率受限' : '上传失败'}
+              description={uploadMutation.error.message}
+            />}
             <Form.Item label="文档文件" required extra="支持 PDF、DOCX、Markdown、TXT、HTML">
-              <Upload accept=".pdf,.docx,.md,.markdown,.txt,.html,.htm" maxCount={1}
+              <Upload accept={FILE_ACCEPT} maxCount={1}
                 beforeUpload={(selected) => { setFile(selected); return false }}
                 onRemove={() => { setFile(null) }} showUploadList={Boolean(file)}
                 fileList={file ? [{ uid: 'selected', name: file.name }] : []}>
@@ -298,33 +337,64 @@ export function DocumentsPage() {
           </Form>
         </Modal>}
 
+        {admin && versionDocument && (
+          <Modal
+            title="上传新版本" open
+            onCancel={() => { setVersionDocument(null); setVersionFile(null) }}
+            okText="上传并重建索引"
+            confirmLoading={versionMutation.isPending}
+            okButtonProps={{ disabled: !versionFile || Boolean(versionFileError) || !versionTarget || isDocumentProcessing(versionTarget) }}
+            cancelButtonProps={{ disabled: versionMutation.isPending }} closable={!versionMutation.isPending}
+            mask={{ closable: !versionMutation.isPending }} keyboard={!versionMutation.isPending}
+            onOk={() => {
+              if (versionFile && !versionFileError && versionTarget && !isDocumentProcessing(versionTarget) && !versionMutation.isPending) {
+                versionMutation.mutate({ documentId: versionTarget.id, file: versionFile })
+              }
+            }}
+          >
+            <Flex vertical gap="middle">
+              <Typography.Text>{versionDocument.name}（当前版本 v{versionTarget?.version ?? versionDocument.version ?? 1}）</Typography.Text>
+              <Alert type="info" showIcon
+                title="上传后将替换文档源文件并提交索引重建任务"
+                description="请选择相同类型、内容有变化的文件。版本号在重建成功后更新，可在文档列表查看进度。"
+              />
+              {versionTarget && isDocumentProcessing(versionTarget) && <Alert type="warning" showIcon title="该文档已有处理任务，请等待任务结束。" />}
+              {versionMutation.error && <Alert
+                type="error" showIcon
+                title={versionErrorTitle}
+                description={versionMutation.error.message}
+              />}
+              <Form layout="vertical" disabled={versionMutation.isPending}>
+                <Form.Item label="新版本文件" required
+                  validateStatus={versionFileError ? 'error' : undefined} help={versionFileError}
+                  extra={`文件类型：${FILE_TYPE_LABELS[versionDocument.mime_type] ?? versionDocument.mime_type}`}>
+                  <Upload accept={versionAccept ?? FILE_ACCEPT} maxCount={1}
+                    beforeUpload={(selected) => { versionMutation.reset(); setVersionFile(selected); return false }}
+                    onRemove={() => { setVersionFile(null) }}
+                    fileList={versionFile ? [{ uid: 'version', name: versionFile.name }] : []}>
+                    <Button icon={<UploadOutlined />}>选择文件</Button>
+                  </Upload>
+                </Form.Item>
+              </Form>
+            </Flex>
+          </Modal>
+        )}
+
         {listQuery.isError && (
           <Alert
             type="error"
             showIcon
             title="文档列表加载失败"
-            description="请点击刷新重试；已有列表数据将保留展示。"
+            description={listQuery.error?.message}
           />
         )}
-        {statusQueries.some((query) => query.isError) && (
-          <Alert
-            type="warning"
-            showIcon
-            title="部分文档状态更新失败"
-            description="当前显示上次结果，请点击刷新重新查询状态。"
-          />
-        )}
-
         <Card
           title="文档列表"
           extra={
             <Button
               icon={<ReloadOutlined />}
               loading={listQuery.isFetching}
-              onClick={() => {
-                void refreshDocuments()
-                void queryClient.invalidateQueries({ queryKey: ['document-status'] })
-              }}
+              onClick={() => { void refreshDocuments() }}
             >
               刷新
             </Button>
@@ -334,8 +404,8 @@ export function DocumentsPage() {
             rowKey="id"
             columns={admin ? columns : columns.filter((column) => column.key !== 'actions')}
             dataSource={rows}
-            loading={listQuery.isFetching}
-            scroll={{ x: admin ? 1600 : 1400 }}
+            loading={listQuery.isLoading}
+            scroll={{ x: admin ? 1790 : 1500 }}
             locale={{
               emptyText: (
                 <Empty

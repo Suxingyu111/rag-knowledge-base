@@ -61,18 +61,19 @@ async def parse(filename: str, content: bytes) -> list[Document]:
                 raise
             if process.returncode != 0:
                 logger.error("解析子进程失败: filename=%s, stderr=%s", filename, stderr.decode(errors="replace")[-2000:])
-                detail = json.loads(stdout).get("error", "解析进程异常退出") if stdout else "解析进程异常退出"
-                raise DocumentParseError(f"Docling 解析失败：{detail}")
+                raise DocumentParseError("文件解析进程失败，请检查文件是否完整，或另存后重新上传。")
             markdown = json.loads(stdout)["markdown"]
     except TimeoutError as exc:
         raise DocumentParseError(
             f"解析超过 {settings.document_parse_timeout_seconds:g} 秒已终止，请检查模型下载网络或文件复杂度后重试"
         ) from exc
+    except UnicodeDecodeError as exc:
+        raise DocumentParseError("文本不是有效的 UTF-8 编码，请转换为 UTF-8 后重新上传。") from exc
     except DocumentParseError:
         raise
     except Exception as exc:
         logger.exception("文档解析失败: filename=%s", filename)
-        raise DocumentParseError(f"文档解析失败：{exc}") from exc
+        raise DocumentParseError("文档解析服务执行异常，请稍后重试。") from exc
 
     if not markdown.strip():
         raise DocumentParseError("解析结果为空，文档可能损坏或不受支持")

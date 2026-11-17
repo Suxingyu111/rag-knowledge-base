@@ -2,6 +2,7 @@ import json
 from dataclasses import dataclass
 
 from app.core.logging import get_logger
+from app.core.public_errors import public_error
 
 from app.retrieval.vector_retriever import RetrievedChunk
 from app.llm.models import get_chat_model
@@ -43,11 +44,10 @@ class AnswerVerifier:
             response = await get_chat_model().ainvoke(messages)
             raw = _extract_text(response.content).strip()
             return _parse_result(raw)
-        except Exception:
-            logger.exception(
-                "answer verifier 调用失败，按校验未通过处理；question=%r", question
-            )
-            return VerifyResult(verified=False, reason="答案校验暂时不可用")
+        except Exception as exc:
+            logger.exception("答案校验服务调用失败")
+            error = public_error(exc, code="answer_verification_failed", message="校验服务调用失败，请稍后重试。")
+            return VerifyResult(verified=False, reason=error.message)
 
 
 def _parse_result(raw: str) -> VerifyResult:

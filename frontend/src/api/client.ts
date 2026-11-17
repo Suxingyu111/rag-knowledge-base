@@ -49,6 +49,7 @@ import {
   healthCheckCos,
   healthCheckDatabase,
   uploadDocument,
+  reindexDocument,
   retryDocument,
   deleteDocument,
   getDocumentContent,
@@ -63,6 +64,7 @@ import {
   ApiError,
   handleApiError,
   installHttpErrorHandler,
+  normalizeApiError,
   isApiError,
 } from '../utils/errors'
 
@@ -138,8 +140,12 @@ client.interceptors.request.use((request) => {
   return request
 })
 
-client.interceptors.response.use((response, request) => {
-  if (response.status === 401 && !response.redirected) expireSession(request.headers.get('Authorization'))
+client.interceptors.response.use(async (response, request) => {
+  const authorization = request.headers.get('Authorization')
+  if (response.status === 401 && !response.redirected && authorization) {
+    const payload = await response.clone().json().catch(() => undefined)
+    expireSession(authorization, normalizeApiError(payload, { response }).message)
+  }
   return response
 })
 
@@ -347,9 +353,17 @@ export const api = {
         path: { document_id: documentId },
       })
     },
-    async upload(file: File, permissionTags: string[]): Promise<DocumentResponse> {
+    async reindex(documentId: string, file: File): Promise<DocumentResponse> {
+      const { data } = await reindexDocument({
+        ...toSdkOptions({ timeoutMs: 0, silent: true }),
+        path: { document_id: documentId },
+        body: { file },
+      })
+      return data
+    },
+    async upload(file: File, permissionTags: string[], options: ApiCallOptions = {}): Promise<DocumentResponse> {
       const { data } = await uploadDocument({
-        ...toSdkOptions({ timeoutMs: 0 }),
+        ...toSdkOptions({ timeoutMs: 0, ...options }),
         body: { file, permission_tags: JSON.stringify(permissionTags) },
       })
       return data

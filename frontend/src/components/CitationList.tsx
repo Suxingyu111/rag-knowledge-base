@@ -2,8 +2,8 @@ import { useId, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { generatePath, Link } from 'react-router-dom'
 import { CaretRightOutlined } from '@ant-design/icons'
-import { Button, Tag, theme } from 'antd'
-import { api } from '@/api/client'
+import { Alert, Button, Tag, theme } from 'antd'
+import { api, isApiError } from '@/api/client'
 import { PermissionTags } from '@/components/PermissionTags'
 import { ROUTE_PATHS } from '@/routes/paths'
 import type { CitationRead, DocumentResponse } from '@/client/types.gen'
@@ -150,6 +150,12 @@ function CitationDocument({ documentId }: { documentId: string }) {
     refetchOnMount: 'always',
   })
 
+  if (document.error) {
+    const unavailable = isApiError(document.error) && [403, 404].includes(document.error.status ?? 0)
+    const reason = unavailable ? '文档可能已删除，或当前账号没有访问权限。' : document.error.message
+    return <Alert type="warning" title="无法打开引用文档" description={reason}
+      action={!unavailable && <Button size="small" onClick={() => void document.refetch()}>重试</Button>} />
+  }
   if (!document.isSuccess) return null
   return <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBlock: 8 }}>
     <Link to={generatePath(ROUTE_PATHS.documentDetail, { documentId })}>查看文档</Link>

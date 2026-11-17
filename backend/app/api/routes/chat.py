@@ -16,6 +16,7 @@ from app.api.schemas.chat import (
     ConversationPage,
 )
 from app.services.chat_service import ChatService
+from app.api.deps import RateLimited
 
 router = APIRouter(prefix="/conversations", tags=["chat"])
 
@@ -71,6 +72,7 @@ async def require_owned_conversation(
 )
 async def stream_chat(
     user: CurrentUser,
+    _rate_limit: RateLimited,
     conversation_id: UUID,
     payload: ChatRequest,
     session: DbSession,

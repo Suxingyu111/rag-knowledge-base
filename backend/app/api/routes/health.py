@@ -138,7 +138,7 @@ async def health_check_database(session: DbSession) -> ComponentHealthResponse:
         # 完整异常仅写入服务端日志，响应中不暴露连接串、SQL 等内部细节。
         logger.warning("数据库健康检查失败: %s: %s", type(exc).__name__, exc)
         raise HealthCheckFailedError(
-            "数据库健康检查失败",
+            "数据库连接检查失败，请检查数据库服务是否可用。",
             code="health_check_database_failed",
             details={"component": "database", "latency_ms": latency_ms},
         ) from exc
@@ -187,10 +187,10 @@ async def health_check_cos(
         latency_ms = _elapsed_ms(started)
         # AppException 的 code 更具体（如 configuration_error / cos_error），
         # 放入 details 方便排查；对外仍统一为健康检查失败的 503 响应。
-        reason = getattr(exc, "code", type(exc).__name__)
+        reason = exc.code if isinstance(exc, AppException) else "cos_connection_failed"
         logger.warning("COS 健康检查失败: %s: %s", type(exc).__name__, exc)
         raise HealthCheckFailedError(
-            "COS 健康检查失败",
+            exc.message if isinstance(exc, AppException) else "对象存储连接检查失败，请检查网络和存储服务。",
             code="health_check_cos_failed",
             details={
                 "component": "cos",

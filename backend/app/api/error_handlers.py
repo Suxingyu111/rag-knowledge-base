@@ -21,6 +21,7 @@
 from collections.abc import Mapping
 from http import HTTPStatus
 from typing import Any
+from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -30,11 +31,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.exceptions import AppException
 from app.core.logging import get_logger
+from app.core.public_errors import public_error
 
 logger = get_logger(__name__)
 
 _INTERNAL_ERROR_CODE = "internal_error"
-_INTERNAL_ERROR_MESSAGE = "服务内部错误"
+_INTERNAL_ERROR_MESSAGE = "服务处理请求时发生异常。请稍后重试，持续失败时请提供错误编号。"
 _VALIDATION_ERROR_CODE = "unprocessable_entity"
 _VALIDATION_ERROR_MESSAGE = "请求参数校验失败"
 
@@ -110,11 +112,15 @@ def _error_response(
     message: str,
     details: Any = None,
     headers: Mapping[str, str] | None = None,
+    request_id: str | None = None,
 ) -> JSONResponse:
     """构造统一错误响应。"""
+    content = {"code": code, "message": message, "details": details}
+    if request_id is not None:
+        content["request_id"] = request_id
     return JSONResponse(
         status_code=status_code,
-        content={"code": code, "message": message, "details": details},
+        content=content,
         headers=headers,
     )
 
@@ -122,10 +128,13 @@ def _error_response(
 async def app_exception_handler(request: Request, exc: AppException) -> JSONResponse:
     """处理所有业务异常。"""
     status_code = int(exc.http_status)
+    request_id = None
     if status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
+        request_id = uuid4().hex
         # 5xx 属于服务端问题，记录完整堆栈便于排查
         logger.exception(
-            "业务异常: %s %s | code=%s", request.method, request.url.path, exc.code
+            "业务异常: %s %s | code=%s | request_id=%s",
+            request.method, request.url.path, exc.code, request_id
         )
     else:
         # 4xx 是预期的客户端错误，只记录必要上下文
@@ -141,6 +150,7 @@ async def app_exception_handler(request: Request, exc: AppException) -> JSONResp
         code=exc.code,
         message=exc.message,
         details=exc.details,
+        request_id=request_id,
     )
 
 
@@ -172,6 +182,50 @@ async def http_exception_handler(
     )
 
 
+_VALIDATION_MESSAGES = {
+    "missing": "必填",
+    "string_type": "请输入文本",
+    "int_type": "请输入整数",
+    "int_parsing": "请输入整数",
+    "float_type": "请输入数字",
+    "float_parsing": "请输入数字",
+    "bool_type": "请选择是或否",
+    "bool_parsing": "请选择是或否",
+    "uuid_type": "标识格式无效",
+    "uuid_parsing": "标识格式无效",
+    "literal_error": "该取值不受支持",
+    "enum": "该取值不受支持",
+    "list_type": "应为列表",
+    "dict_type": "应为对象",
+    "json_invalid": "请求体的 JSON 格式不正确",
+    "extra_forbidden": "该字段不受支持",
+}
+
+_VALIDATION_LIMITS = {
+    "string_too_short": ("min_length", "至少需要 {} 个字符"),
+    "string_too_long": ("max_length", "不能超过 {} 个字符"),
+    "greater_than": ("gt", "必须大于 {}"),
+    "greater_than_equal": ("ge", "不能小于 {}"),
+    "less_than": ("lt", "必须小于 {}"),
+    "less_than_equal": ("le", "不能大于 {}"),
+    "too_short": ("min_length", "至少需要 {} 项"),
+    "too_long": ("max_length", "不能超过 {} 项"),
+}
+
+
+def _validation_detail(error: dict[str, Any]) -> dict[str, Any]:
+    kind = error["type"]
+    message = _VALIDATION_MESSAGES.get(kind, "格式或取值不符合要求")
+    if limit := _VALIDATION_LIMITS.get(kind):
+        key, template = limit
+        value = error.get("ctx", {}).get(key)
+        if type(value) in (int, float):
+            message = template.format(value)
+    # 原始 input 或 ctx 可能包含密码、文件内容及第三方异常。
+    loc = error["loc"][:1] if kind == "json_invalid" else error["loc"]
+    return {"loc": loc, "type": kind, "msg": message}
+
+
 async def validation_exception_handler(
     request: Request, exc: RequestValidationError
 ) -> JSONResponse:
@@ -181,7 +235,7 @@ async def validation_exception_handler(
         status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
         code=_VALIDATION_ERROR_CODE,
         message=_VALIDATION_ERROR_MESSAGE,
-        details=jsonable_encoder(exc.errors()),
+        details=[_validation_detail(error) for error in exc.errors()],
     )
 
 
@@ -190,19 +244,16 @@ async def unhandled_exception_handler(
 ) -> JSONResponse:
     """兜底处理未预期异常。
 
-    完整异常与堆栈只写入服务端日志；响应体使用固定文案且不包含
-    ``details``，避免内部实现细节泄露给前端。
+    响应仅使用可展示的原因，完整堆栈由错误编号关联到服务端日志。
     """
+    error = public_error(exc, code=_INTERNAL_ERROR_CODE, message=_INTERNAL_ERROR_MESSAGE)
+    request_id = uuid4().hex
     logger.exception(
-        "未处理异常: %s %s | type=%s",
-        request.method,
-        request.url.path,
-        type(exc).__name__,
+        "未处理异常: %s %s | type=%s | request_id=%s",
+        request.method, request.url.path, type(exc).__name__, request_id,
     )
     return _error_response(
-        status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-        code=_INTERNAL_ERROR_CODE,
-        message=_INTERNAL_ERROR_MESSAGE,
+        status_code=error.http_status, code=error.code, message=error.message, request_id=request_id,
     )
 
 

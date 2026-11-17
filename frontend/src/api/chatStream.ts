@@ -1,13 +1,14 @@
 import { expireSession, useAuthStore } from '@/stores/authStore'
 import { EventStreamContentType, fetchEventSource } from '@microsoft/fetch-event-source'
 import type { AgentStep, CitationRead, QueryRouteRead, VerifyResultRead } from '@/client/types.gen'
-import { API_BASE_URL, ApiError, resolveApiPath } from './client'
+import { API_BASE_URL, handleApiError, resolveApiPath } from './client'
 
 export interface ChatStartEvent {
     type: 'start'
     user_message_id: string
     trace_id?: string | null
     trace_url?: string | null
+    cache_hit?: boolean
 }
 // 流式引用来自检索结果，持久化引用 ID 由历史接口提供。
 export interface ChatStreamCitation extends Omit<CitationRead, 'id'> {
@@ -39,6 +40,7 @@ export interface ChatErrorEvent {
     type: 'error'
     code: string
     message: string
+    request_id?: string
 }
 
 export type ChatStreamEvent =
@@ -104,17 +106,15 @@ export async function streamChat({
             signal: controller.signal,
             openWhenHidden: true,
             async onopen(response) {
-                if (response.status === 401) expireSession(authorization)
                 if (!response.ok) {
-                    throw new ApiError(`问答请求失败（HTTP ${response.status}）`, {
-                        status: response.status,
-                        method: 'POST',
-                        url,
-                    })
+                    const payload = await response.json().catch(() => undefined)
+                    const error = handleApiError(payload, { silent: true, context: { response } })
+                    if (response.status === 401) expireSession(authorization, error.message)
+                    throw error
                 }
                 const contentType = response.headers.get('content-type')?.split(';')[0]
                 if (contentType?.trim().toLowerCase() !== EventStreamContentType || !response.body) {
-                    throw new Error('问答接口未返回有效的 SSE 响应')
+                    throw new Error('问答服务返回了无法读取的响应，请刷新页面后重试。')
                 }
             },
             onmessage({ event, data }) {
@@ -131,7 +131,7 @@ export async function streamChat({
             },
             onclose() {
                 if (!terminal && !controller.signal.aborted) {
-                    throw new Error('问答流在收到结束事件前断开')
+                    throw new Error('回答连接意外断开。请刷新会话确认消息是否已保存，再决定是否重试。')
                 }
             },
             onerror(error: unknown) {

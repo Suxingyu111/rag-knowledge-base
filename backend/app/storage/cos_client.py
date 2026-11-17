@@ -297,7 +297,6 @@ class COSClient:
         if body is None:
             raise COSError(
                 "COS 响应缺少 Body",
-                details={"key": object_key},
             )
 
         try:
@@ -305,7 +304,6 @@ class COSClient:
         except Exception as exc:  # 读取阶段可能抛出 urllib3 / IO 异常
             raise COSError(
                 "读取 COS 对象内容失败",
-                details={"key": object_key, "error": str(exc)},
             ) from exc
 
         logger.info("COS 下载成功: key=%s size=%d", object_key, len(data))
@@ -492,7 +490,7 @@ class COSClient:
         try:
             return await asyncio.to_thread(func, *args, **kwargs)
         except (CosServiceError, CosClientError) as exc:
-            raise _translate_cos_error(exc, kwargs.get("Key")) from exc
+            raise _translate_cos_error(exc) from exc
 
     @staticmethod
     def _normalize_key(key: str) -> str:
@@ -561,35 +559,29 @@ class COSClient:
         )
 
 
-def _translate_cos_error(
-    exc: CosServiceError | CosClientError,
-    key: Any,
-) -> AppException:
-    """把 SDK 异常转换为项目自定义异常，并保留 COS 错误码与 RequestId。"""
+def _translate_cos_error(exc: CosServiceError | CosClientError) -> AppException:
+    """向客户端返回存储故障类别，SDK 响应原文通过异常链保留。"""
     if isinstance(exc, CosClientError):
-        return COSError(
-            "COS 客户端请求失败",
-            details={"key": key, "error": str(exc)},
-        )
+        return COSError("无法连接对象存储，请检查网络或稍后重试。")
 
-    details = {
-        "key": key,
-        "cos_code": _safe_call(exc.get_error_code, "Unknown"),
-        "status_code": _safe_call(exc.get_status_code, None),
-        "request_id": _safe_call(exc.get_request_id, None),
-        "resource": _safe_call(exc.get_resource_location, None),
-    }
+    code = _safe_call(exc.get_error_code, "Unknown")
+    status = _safe_call(exc.get_status_code, None)
+    if code in {"NoSuchKey", "NoSuchResource"}:
+        return COSObjectNotFoundError()
 
-    if details["status_code"] == 404 or details["cos_code"] in {
-        "NoSuchKey",
-        "NoSuchResource",
-    }:
-        return COSObjectNotFoundError(details=details)
-
-    return COSError(
-        f"COS 服务返回错误: {_safe_call(exc.get_error_msg, 'Unknown')}",
-        details=details,
-    )
+    message = {
+        "NoSuchBucket": "对象存储桶不存在，请联系管理员检查配置。",
+        "RequestTimeout": "对象存储响应超时，请稍后重试。",
+        "SlowDown": "对象存储请求过于频繁，请稍后重试。",
+    }.get(code) or {
+        401: "对象存储凭据无效，请联系管理员检查配置。",
+        403: "对象存储拒绝访问，请联系管理员检查存储权限。",
+        404: "对象存储中的文件不存在。",
+        429: "对象存储请求过于频繁，请稍后重试。",
+    }.get(status, "对象存储服务未能完成请求，请稍后重试。")
+    if status == 404 and code != "NoSuchBucket":
+        return COSObjectNotFoundError(message)
+    return COSError(message)
 
 
 def _safe_call(getter: Callable[[], _T], default: _T) -> _T:

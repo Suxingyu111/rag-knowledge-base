@@ -8,8 +8,9 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.exceptions import ExceptionMiddleware
 
-from app.api.error_handlers import register_exception_handlers
+from app.api.error_handlers import register_exception_handlers, unhandled_exception_handler
 from app.api.routes import documents, health, chat, evaluations, auth, users, roles
 from app.core.config import settings
 from app.core.logging import configure_logging, get_logger
@@ -66,6 +67,8 @@ def create_app() -> FastAPI:
         openapi_url=f"{API_PREFIX}/openapi.json",
     )
 
+    # 先转换路由异常，再由外层 CORS 给错误响应补充跨域头。
+    app.add_middleware(ExceptionMiddleware, handlers={Exception: unhandled_exception_handler})
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,

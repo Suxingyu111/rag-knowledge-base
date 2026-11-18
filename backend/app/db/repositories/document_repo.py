@@ -1,6 +1,7 @@
 """文档的数据访问；事务由调用方 Service 管理。"""
 
 from uuid import UUID
+from datetime import datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -101,3 +102,35 @@ class DocumentRepository:
         await self._session.delete(document)
         await self._session.flush()
         return True
+
+    async def count(
+        self,
+        *,
+        permission_tags: list[str] | None = None
+    ) -> int:
+        """统计可见文档总数。MCP get_knowledge_base_status 用。"""
+        stmt = select(func.count()).select_from(Document)
+        perm_where = _permission_where(permission_tags)
+        if perm_where is not None:
+            stmt = stmt.where(perm_where)
+        return int((await self._session.execute(stmt)).scalar_one())
+
+    async def get_last_indexed_at(
+        self,
+        *,
+        permission_tags: list[str] | None = None
+    ) -> datetime | None:
+        """
+        最近一次进入 ready 状态的文档时间。
+
+        用 updated_at 而非 created_at：reindex 成功后 updated_at 会刷新，
+        外部 Agent 看到的"最近一次入库"含义里包含增重重建。
+        """
+        stmt = select(func.max(Document.updated_at)).where(
+            Document.status == DocumentStatus.READY
+        )
+        perm_where = _permission_where(permission_tags)
+        if perm_where is not None:
+            stmt = stmt.where(perm_where)
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+

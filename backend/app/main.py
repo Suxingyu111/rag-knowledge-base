@@ -18,6 +18,8 @@ from app.db.session import engine
 from app.core.observability import configure_observability
 from app.db.seed import seed_default_admin
 
+from app.mcp_server import knowledge_mcp
+
 
 API_PREFIX = "/api"
 APP_VERSION = "0.1.0"
@@ -35,6 +37,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield 之间的代码会在「关闭」阶段执行；多写一个 yield 会让 Starlette
     在关闭时报 RuntimeError: generator didn't stop。
     """
+    """
+    应用生命周期钩子：启动时做种子初始化，启动期间维护 MCP session manager。
+
+    `mcp.session_manager.run()` 是 FastMCP streamable HTTP 必须的后台任务组，
+    没有它工具调用会因 ASGI scope 缺失抛 RuntimeError；与 lifespan 绑定保证
+    应用退出时干净收尾。
+    """
     logger.info("应用启动: %s v%s", settings.app_name, APP_VERSION)
     if not settings.jwt_secret:
         logger.error("JWT_SECRET 未配置，登录功能将不可用。请在 .env 中设置 JWT_SECRET")
@@ -49,7 +58,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.exception("种子初始化失败；后续可重新启动重试")
 
     try:
-        yield
+        async with knowledge_mcp.session_manager.run():
+            yield
     finally:
         await engine.dispose()
         logger.info("应用关闭，数据库连接池已释放")
@@ -86,6 +96,12 @@ def create_app() -> FastAPI:
     app.include_router(auth.router, prefix=API_PREFIX)
     app.include_router(users.router, prefix=API_PREFIX)
     app.include_router(roles.router, prefix=API_PREFIX)
+
+    # MCP Server 同进程挂载到 /mcp：外部 Agent 用 Streamable HTTP transport 调用，
+    # 鉴权复用 Authorization: Bearer JWT
+    app.mount("/mcp", knowledge_mcp.streamable_http_app(), name="mcp")
+
+    logger.info("app initialized: %s", settings.app_name)
     return app
 
 

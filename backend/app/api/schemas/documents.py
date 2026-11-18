@@ -10,6 +10,8 @@ from app.db.models import DocumentStatus
 
 CHUNK_SUMMARY_MAX_LENGTH = 200
 
+DocumentStatusValue = Literal["uploading", "parsing", "splitting", "embedding", "indexing", "ready", "failed"]
+
 
 class DocumentResponse(BaseModel):
     """文档元信息，不暴露 COS 配置、文件哈希或关联分块。"""

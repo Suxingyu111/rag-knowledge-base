@@ -34,7 +34,7 @@ async def _to_document_read(
     document: Document, service: DocumentService
 ) -> DocumentResponse:
     """组装 DocumentRead 附带 latest_task，前端轮询时直接展示任务进度卡片。"""
-    latest = await service.get_lastest_task(document.id)
+    latest = await service.get_latest_task(document.id)
     return DocumentResponse.model_validate(
         {
             **{c.name: getattr(document, c.name) for c in document.__table__.columns},

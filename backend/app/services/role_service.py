@@ -67,8 +67,14 @@ class RoleService:
         await self.session.commit()
 
 
-def _normalize_tags(tags: list[str]) -> list[str]:
-    """去空白、去空串、去重、保持稳定顺序。"""
+def _normalize_tags(tags: list[str] | None) -> list[str]:
+    """去空白、去空串、去重、保持稳定顺序。
+
+    ``None`` 表示「未指定」，归一为空列表：文档的权限标签为空数组时
+    视为公开（见 Document.permission_tags 注释），因此不能在这里报错。
+    """
+    if not tags:
+        return []
     seen: set[str] = set()
     result: list[str] = []
     for tag in tags:

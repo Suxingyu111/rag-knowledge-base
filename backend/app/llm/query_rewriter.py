@@ -45,6 +45,13 @@ class ReferenceBinding(BaseModel):
     message_id: int = Field(ge=1)
 
 
+class HistoryRewrite(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    bindings: list[ReferenceBinding] = Field(max_length=8)
+    intent: str = Field(min_length=1, max_length=80)
+    intent_message_id: int | None = Field(default=None, ge=1)
+
+
 class ReferenceResolution(BaseModel):
     status: Literal["standalone", "resolved", "ambiguous", "missing_context"]
     question: str
@@ -220,15 +227,26 @@ class QueryRewriter:
             response = await get_chat_model().ainvoke(
                 messages, config={"run_name": "contextualize_fallback"}, **options
             )
-            rewritten = _extract_text(response.content).strip()
+            rewrite = HistoryRewrite.model_validate_json(_extract_text(response.content))
+            intent_source = question
+            if rewrite.intent_message_id is not None:
+                source = evidence.get(rewrite.intent_message_id)
+                if source is None:
+                    return ContextualizedQuery(question, used_history_fallback=True)
+                intent_source = source.content
+            rewritten = rewrite.question.strip()
+            terms = list(dict.fromkeys(binding.entity for binding in rewrite.bindings))
             if (
-                rewritten
-                and len(rewritten) <= 2000
+                terms
                 and len(rewritten.splitlines()) == 1
-                and rewritten.endswith(("？", "?"))
-                and not rewritten.startswith(("就「", "前文：", "当前问题："))
+                and all(binding.message_id in evidence
+                        and preserves_terms(evidence[binding.message_id].content, [binding.entity])
+                        for binding in rewrite.bindings)
+                and preserves_terms(rewritten, [*terms, rewrite.intent])
+                and preserves_terms(intent_source, [rewrite.intent])
+                and (not omitted_subject or any(not preserves_terms(question, [term]) for term in terms))
             ):
-                return ContextualizedQuery(rewritten, used_history_fallback=True)
+                return ContextualizedQuery(rewritten, required_terms=terms, used_history_fallback=True)
         except Exception:
             logger.exception("全文历史综合改写失败")
         return ContextualizedQuery(question, used_history_fallback=True)

@@ -1,7 +1,7 @@
 """混合检索器：向量 + 中文全文双路召回 + RRF 融合。
 
 为什么用 RRF 而不是直接相加两路分数：
-- 两路分数量纲完全不同（cosine sim ∈ [0,1] vs ts_rank ∈ [0,+∞)），加起来没有物理意义
+- 两路分数量纲完全不同（cosine sim ∈ [-1,1] vs ts_rank ∈ [0,+∞)），加起来没有物理意义
 - RRF 只看排名，不依赖分数尺度，是工业界混合检索事实标准
 - 公式：score(d) = sum_i 1 / (k + rank_i(d))，rank 从 1 开始
 - 常数 k（默认 60）越小越偏向高排名条目；越大越平滑
@@ -107,13 +107,25 @@ def rrf_fuse(
         else:
             by_id[hit.chunk_id] = _merge_keyword_into(existing, hit, rank=rank, k=k)
 
-    fused = sorted(
-        by_id.values(),
-        key=lambda c: c.rrf_score or 0.0,
-        reverse=True,
-    )
-    return fused[:top_k]
-    
+    return sort_by_fusion(list(by_id.values()))[:top_k]
+
+
+def sort_by_fusion(chunks: list[RetrievedChunk]) -> list[RetrievedChunk]:
+    return sorted(chunks, key=lambda chunk: (-(chunk.rrf_score or 0.0), chunk.chunk_id))
+
+
+def select_rerank_candidates(chunks: list[RetrievedChunk], top_k: int) -> list[RetrievedChunk]:
+    """给两路各保留最多三个头部位置，其余按融合分填充。"""
+    ranked = sort_by_fusion(chunks)
+    reserved: set[UUID] = set()
+    for source in ("vector_rank", "keyword_rank"):
+        source_hits = [chunk for chunk in ranked if 1 <= (getattr(chunk, source) or 0) <= 3]
+        source_hits.sort(key=lambda chunk: getattr(chunk, source))
+        reserved.update(chunk.chunk_id for chunk in source_hits[:3])
+    priority = sorted(ranked, key=lambda chunk: chunk.chunk_id not in reserved)
+    return sort_by_fusion(priority[:top_k])
+
+
 def _with_vector(hit: RetrievedChunk, *, rank: int, k: int) -> RetrievedChunk:
     rrf_score = 1.0 / (k + rank)
     return RetrievedChunk(

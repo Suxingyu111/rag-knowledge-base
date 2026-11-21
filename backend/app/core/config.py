@@ -94,6 +94,10 @@ class Settings(BaseSettings):
     # 每路（向量 / 关键词）召回数量；设计文档建议候选 20-50
     # 取 20 兼顾召回率与 RRF 融合开销
     retrieval_recall_top_k: int = 20
+    retrieval_rerank_top_k: int = Field(default=30, ge=1)
+    # 迭代扫描需要数据库安装 pgvector 0.8.0 或更新版本。
+    retrieval_hnsw_ef_search: int | None = Field(default=None, ge=1, le=1000)
+    retrieval_hnsw_iterative_scan: bool = False
     # RRF 平滑常数，业界一般用 60；越小越偏向高排名条目
     rrf_k: int = 60
 

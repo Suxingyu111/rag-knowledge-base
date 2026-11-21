@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.core.config import settings
 from app.db.models import DocumentChunk, Document
 
 
@@ -201,6 +202,14 @@ class ChunkRepository:
             *,
             permission_tags: list[str] | None = None
     ) -> list[tuple[DocumentChunk, float]]:
+        if settings.retrieval_hnsw_ef_search is not None:
+            await self._session.execute(
+                select(func.set_config("hnsw.ef_search", str(settings.retrieval_hnsw_ef_search), True))
+            )
+        if settings.retrieval_hnsw_iterative_scan:
+            await self._session.execute(
+                select(func.set_config("hnsw.iterative_scan", "strict_order", True))
+            )
         distance = DocumentChunk.embedding.cosine_distance(query_embedding)
         conditions: list[ColumnElement[bool]] = [
             Document.status == "ready",
@@ -228,15 +237,36 @@ class ChunkRepository:
             *,
             permission_tags: list[str] | None = None,
     ) -> list[tuple[DocumentChunk, float]]:
-        """中文全文检索 Top-K:plainto_tsquery + ts_rank。
+        """先执行严格 AND 查询，命中不足时放宽为有限词项的 OR。"""
+        if top_k <= 0:
+            return []
+        config = literal_column("'chinese_zh'::regconfig")
+        tsquery = func.plainto_tsquery(config, query)
+        rows = await self._keyword_matches(tsquery, top_k, permission_tags)
+        if len(rows) >= min(3, top_k):
+            return rows
 
-        - 用 chinese_zh 文本搜索配置(zhparser 切词，迁移里建好)
-        - plainto_tsquery: 自动把多个词AND 起来，对用户输入容错最好
-        (“差旅 报销"和"差旅报销"都会切成同一组 token)
-        仅命中 status='ready'文档，避免拿到尚未完成入库的脏 chunk
-        返回(chunk，ts_rank)列表，ts_rank 越大越相关
-        """
-        tsquery = func.plainto_tsquery(literal_column("'chinese_zh'::regconfig"), query)
+        terms = await self._session.scalar(select(func.tsvector_to_array(func.to_tsvector(config, query))))
+        core_terms = sorted((term for term in terms or [] if len(term) >= 2), key=lambda term: (-len(term), term))[:6]
+        if len(core_terms) < 2:
+            return rows
+
+        relaxed = func.plainto_tsquery(config, core_terms[0])
+        for term in core_terms[1:]:
+            relaxed = relaxed.op("||")(func.plainto_tsquery(config, term))
+        extra = await self._keyword_matches(
+            relaxed, top_k - len(rows), permission_tags, exclude_ids=[chunk.id for chunk, _ in rows]
+        )
+        return rows + extra
+
+    async def _keyword_matches(
+            self,
+            tsquery: ColumnElement,
+            top_k: int,
+            permission_tags: list[str] | None,
+            *,
+            exclude_ids: Sequence[UUID] = (),
+    ) -> list[tuple[DocumentChunk, float]]:
         rank_expr = func.ts_rank(DocumentChunk.content_tsv, tsquery)
         conditions: list[ColumnElement[bool]] = [
             Document.status == "ready",
@@ -245,12 +275,14 @@ class ChunkRepository:
         perm_where = _permission_where(permission_tags)
         if perm_where is not None:
             conditions.append(perm_where)
+        if exclude_ids:
+            conditions.append(DocumentChunk.id.not_in(exclude_ids))
 
         stmt = (
             select(DocumentChunk, rank_expr.label("rank"))
             .join(Document, Document.id == DocumentChunk.document_id)
             .where(*conditions)
-            .order_by(rank_expr.desc())
+            .order_by(rank_expr.desc(), DocumentChunk.id.asc())
             .limit(top_k)
             .options(selectinload(DocumentChunk.document))
         )

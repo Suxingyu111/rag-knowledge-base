@@ -28,7 +28,7 @@ from app.services.permission_service import (
 )
 
 from app.llm.answer_verifier import VerifyResult, get_answer_verifier
-from app.llm.prompts import REFUSAL_ANSWER
+from app.llm.prompts import VERIFICATION_REFUSAL_ANSWER
 
 from app.services.semantic_cache_service import CacheAnswer, get_semantic_cache
 
@@ -311,7 +311,7 @@ class ChatService:
                         state["answer"] = verify_result.corrected_answer
                     replacement = None
                     if not verify_result.verified:
-                        replacement = REFUSAL_ANSWER
+                        replacement = VERIFICATION_REFUSAL_ANSWER
                         state["answer"] = replacement
                         state["refused"] = True
                     yield {
@@ -444,8 +444,8 @@ class ChatService:
                     if verify_result.corrected_answer is not None:
                         answer = state["answer"] = verify_result.corrected_answer
                     elif not verify_result.verified:
-                        # 与 stream_answer 同口径：校验失败覆盖成统一拒答
-                        answer = REFUSAL_ANSWER
+                        # 与流式接口使用同一条校验失败提示。
+                        answer = VERIFICATION_REFUSAL_ANSWER
                         state["answer"] = answer
                         state["refused"] = True
             chunks = list(state.get("retrieved_chunks", []))
@@ -535,7 +535,7 @@ class ChatService:
                 if verify_result.corrected_answer is not None:
                     answer = state["answer"] = verify_result.corrected_answer
                 elif not verify_result.verified:
-                    answer = REFUSAL_ANSWER
+                    answer = VERIFICATION_REFUSAL_ANSWER
                     state["answer"] = answer
                     state["refused"] = True
 

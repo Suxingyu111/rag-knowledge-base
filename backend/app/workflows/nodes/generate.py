@@ -12,7 +12,7 @@ async def stream_generate(state: RAGState) -> AsyncIterable[str]:
     refused 状态下调用方应直接跳过本函数
     """
     messages = build_answer_messages(
-        question=state["question"],
+        question=state.get("standalone_question") or state["question"],
         chunks=state["retrieved_chunks"],
         history=state.get("chat_history", [])
     )

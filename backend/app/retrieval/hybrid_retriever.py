@@ -33,12 +33,13 @@ class HybridRetriever:
     """
     @traceable(name="HybridRetriever.search", run_type="retriever")
     async def search(
-            self,
-            query: str,
-            *,
-            recall_top_k: int,
-            final_top_k: int,
-            permission_tags: list[str] | None = None
+        self,
+        query: str,
+        *,
+        recall_top_k: int,
+        final_top_k: int,
+        permission_tags: list[str] | None = None,
+        keyword_query: str | None = None,
     ) -> list[RetrievedChunk]:
         """
         两路并发召回 + RRF 融合 + 取 final Top-K。
@@ -47,7 +48,7 @@ class HybridRetriever:
         """
         vector_result, keyword_result = await asyncio.gather(
             self._search(VectorRetriever, query, recall_top_k, permission_tags),
-            self._search(KeywordRetriever, query, recall_top_k, permission_tags),
+            self._search(KeywordRetriever, keyword_query or query, recall_top_k, permission_tags),
             return_exceptions=True,
         )
         results: list[list[RetrievedChunk]] = []

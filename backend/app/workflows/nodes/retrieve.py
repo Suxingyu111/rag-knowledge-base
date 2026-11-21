@@ -23,13 +23,19 @@ async def retrieve(state: RAGState) -> RAGState:
             )
         chunks = _merge_chunks(bundles, top_k=recall_top_k)
     else:
+        keyword_query = None
+        if state.get("route") == "hyde":
+            keyword_query = state.get("standalone_question") or state["question"]
         chunks = await retriever.search(
             state["query"],
             recall_top_k=recall_top_k,
             final_top_k=recall_top_k,
             permission_tags=permissions,
+            keyword_query=keyword_query,
         )
 
+    if not state.get("retrieval_round"):
+        return {"retrieved_chunks": chunks, "initial_chunks": chunks}
     return {"retrieved_chunks": chunks}
 
 def _merge_chunks(bundles: list[list[RetrievedChunk]], top_k: int) -> list[RetrievedChunk]:

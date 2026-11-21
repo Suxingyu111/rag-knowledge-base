@@ -33,6 +33,7 @@ class AgentPlanner:
     async def plan(
             self,
             question: str,
+            standalone_question: str,
             current_route: QueryRoute,
             current_query: str,
             previous_steps: list[dict],
@@ -40,6 +41,7 @@ class AgentPlanner:
         history = _format_history(previous_steps)
         messages = build_agent_plan_messages(
             question=question,
+            standalone_question=standalone_question,
             current_query=current_query,
             current_route=current_route,
             history=history

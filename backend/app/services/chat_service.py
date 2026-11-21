@@ -1,3 +1,4 @@
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -19,7 +20,7 @@ from collections.abc import AsyncIterator
 from app.db.repositories.citation_repo import AnswerCitationRepository
 from app.db.session import AsyncSessionLocal
 from app.workflows.graph import get_rag_graph
-from app.workflows.nodes import load_context, stream_generate
+from app.workflows.nodes import load_context, normalize_query, stream_generate
 from app.workflows.rag_state import RAGState
 from app.services.permission_service import (
     WILDCARD_PERMISSION_TAG,
@@ -118,6 +119,10 @@ def _build_verify_payload(
     if not result.verified and replacement_answer is not None:
         payload["replacement_answer"] = replacement_answer
     return payload
+
+
+def _cited_ordinals(answer: str) -> set[str]:
+    return set(re.findall(r"\[([1-9][0-9]*)\]", answer))
 
 
 def _safe_uuid(raw: str | None) -> UUID | None:
@@ -228,20 +233,33 @@ class ChatService:
                 # load_context 是唯一需要 DB session 的节点，由 service 先填好再交给图。
                 state.update(await load_context(state, session))
 
-                # 2.语义缓存：相似度阈值 + 权限范围一致才视为命中。
-                # 命中时跳过整个图与 LLM ，直接发缓存答案；query_embedding 在
-                # 未命中分支由 retrieve 节点重新算（这里不复用时为了让缓存查询
-                # 与主链路解耦）
-                cache_hit, query_embedding = await self._try_cache_lookup(
-                    question, permissions
-                )
+                # 先消歧再查缓存，缓存和检索共用同一次改写结果。
+                cache_hit, query_embedding = None, None
+                cache_question = question
+                if settings.semantic_cache_enabled:
+                    stage = "理解当前问题"
+                    state.update(await normalize_query(state))
+                    cache_question = state.get("standalone_question") or question
+                    # 多候选或未经绑定校验的兜底查询，不适合复用整段答案。
+                    if not state.get("used_history_fallback") and not state.get("multi_queries"):
+                        stage = "读取语义缓存"
+                        cache_hit, query_embedding = await self._try_cache_lookup(
+                            cache_question, permissions
+                        )
                 if cache_hit is not None:
                     stage = "读取并保存缓存回答"
-                    async for event in self._stream_cache_hit(
-                        state, session, cache_hit, trace_id, current_user.id
-                    ):
-                        yield event
-                    return
+                    try:
+                        async for event in self._stream_cache_hit(
+                            state, session, cache_hit, trace_id, current_user.id
+                        ):
+                            yield event
+                    except Exception:
+                        logger.exception("缓存命中保存失败，回退知识库检索")
+                        await session.rollback()
+                        state.pop("answer", None)
+                        state.pop("user_message_id", None)
+                    else:
+                        return
 
                 # 3.跑 RAG 子图：normalize_query -> route_query -> 检索决策循环
                 stage = "检索知识库"
@@ -285,7 +303,7 @@ class ChatService:
                     stage = "校验回答"
                     yield {"event": "verify_start", "data": {}}
                     verify_result = await get_answer_verifier().verify(
-                        question=state["query"],
+                        question=state.get("standalone_question") or question,
                         answer=state["answer"],
                         chunks=list(state.get("retrieved_chunks", [])),
                     )
@@ -301,24 +319,6 @@ class ChatService:
                         ),
                     }
 
-                # 拒答路径下不下发 citation，retrieved_chunks 可能还残留 agent 循环
-                # 中途某一轮的候选（被 observe_context 判为不足），但语义上既然已经拒答，
-                # 前端就不该再展示这些参考资料
-                citations_payload = (
-                    []
-                    if state.get("refused")
-                    else [
-                        _serialize_citation(c, ordinal=i)
-                        for i, c in enumerate(
-                            state.get("retrieved_chunks", []), start=1
-                        )
-                    ]
-                )
-                yield {
-                    "event": "citations",
-                    "data": {"citations": citations_payload},
-                }
-
                 if verify_result is not None:
                     if verify_result.verified:
                         yield {"event": "token", "data": {"delta": state["answer"]}}
@@ -331,9 +331,22 @@ class ChatService:
                         yield {"event": "token", "data": {"delta": delta}}
                     state["answer"] = "".join(answer_parts)
 
+                cited_ordinals = _cited_ordinals(state["answer"])
+                cited_chunks = [
+                    (ordinal, chunk)
+                    for ordinal, chunk in enumerate(state.get("retrieved_chunks", []), start=1)
+                    if not state.get("refused") and str(ordinal) in cited_ordinals
+                ]
+                citations_payload = [
+                    _serialize_citation(chunk, ordinal=ordinal) for ordinal, chunk in cited_chunks
+                ]
+                yield {"event": "citations", "data": {"citations": citations_payload}}
+
                 stage = "保存回答"
                 yield {"event": "message_saving", "data": {}}
-                await self._persist_assistant_message(state, session, verify_result=verify_result)
+                await self._persist_assistant_message(
+                    state, session, verify_result=verify_result, cited_chunks=cited_chunks,
+                )
 
                 # 8.写回缓存：仅非拒答 + verify 通过路径，写入「问题向量 + 答案 + 引用」
                 # query_embedding 在 cache lookup 阶段已经算过一次，直接复用
@@ -343,7 +356,7 @@ class ChatService:
                     and query_embedding is not None
                 ):
                     await get_semantic_cache().save(
-                        question=question,
+                        question=cache_question,
                         query_embedding=query_embedding,
                         answer=state["answer"],
                         citations=citations_payload,
@@ -422,7 +435,7 @@ class ChatService:
 
                 if settings.verify_answer_enabled:
                     verify_result = await get_answer_verifier().verify(
-                        question=question,
+                        question=state.get("standalone_question") or question,
                         answer=answer,
                         chunks=list(state.get("retrieved_chunks", [])),
                     )
@@ -511,7 +524,7 @@ class ChatService:
 
             if settings.verify_answer_enabled:
                 verify_result = await get_answer_verifier().verify(
-                    question=question,
+                    question=state.get("standalone_question") or question,
                     answer=answer,
                     chunks=list(state.get("retrieved_chunks", [])),
                 )
@@ -550,7 +563,7 @@ class ChatService:
         await self.session.commit()
 
     async def _persist_user_message(
-            self, state: RAGState, session: AsyncSession, *, user_id: UUID
+            self, state: RAGState, session: AsyncSession, *, user_id: UUID, commit: bool = True
     ) -> None:
         """
         流式开始前先把 user 消息落库并 commit；首次提问时顺手把会话标题改成问题前 30 字。
@@ -569,7 +582,8 @@ class ChatService:
             state["conversation_id"], content=state["question"]
         )
         await repo.add_messages([user_msg])
-        await session.commit()
+        if commit:
+            await session.commit()
         state["user_message_id"] = user_msg.id
 
     async def _persist_assistant_message(
@@ -577,7 +591,8 @@ class ChatService:
             state: RAGState,
             session: AsyncSession,
             *,
-            verify_result: VerifyResult | None
+            verify_result: VerifyResult | None,
+            cited_chunks: list[tuple[int, RetrievedChunk]],
     ) -> None:
         """流式生成结束后落库 assistant 消息及其引用，单事务保证两者原子。"""
         conv_repo = ConversationRepository(session)
@@ -617,9 +632,7 @@ class ChatService:
                     quote=chunk.content,
                     retrieval_meta=_build_retrieval_meta(chunk),
                 )
-                for ordinal, chunk in enumerate(
-                    state.get("retrieved_chunks", []), start=1
-                )
+                for ordinal, chunk in cited_chunks
             ]
             await citation_repo.bulk_add(citations)
 
@@ -660,7 +673,13 @@ class ChatService:
         state["answer"] = cached.answer
         state["refused"] = False
 
-        await self._persist_user_message(state, session, user_id=user_id)
+        ordinals = _cited_ordinals(cached.answer)
+        citations = [
+            citation for citation in cached.citations if str(citation.get("ordinal")) in ordinals
+        ]
+        # 问题、答案和缓存引用一起提交，成功后才发出任何 SSE 事件。
+        await self._persist_user_message(state, session, user_id=user_id, commit=False)
+        await self._persist_cached_assistant_message(state, session, citations=citations)
         yield {
             "event": "message_start",
             "data": {
@@ -672,14 +691,11 @@ class ChatService:
         }
         yield {
             "event": "citations",
-            "data": {"citations": cached.citations},
+            "data": {"citations": citations},
         }
         # 命中路径不流失：缓存答案瞬间可用，一次性整段发给前端，前端按 token 累加渲染
         yield {"event": "token", "data": {"delta": cached.answer}}
 
-        await self._persist_cached_assistant_message(
-            state, session, citations=cached.citations
-        )
         yield {
             "event": "message_end",
             "data": {

@@ -1,13 +1,15 @@
 from app.core.config import settings
 from app.llm.agent_planner import get_agent_planner
-from app.llm.query_rewriter import get_query_rewriter
+from app.llm.query_rewriter import get_query_rewriter, preserves_terms
 from app.workflows.rag_state import QueryRoute, RAGState
 
 
 async def plan_retrieval(state: RAGState) -> RAGState:
     steps = list(state.get("agent_steps", []))
     current_route: QueryRoute = state.get("route", "original")
-    current_query = state.get("query") or state["question"]
+    standalone_question = state.get("standalone_question") or state["question"]
+    required_terms = state.get("required_terms", [])
+    current_query = state.get("query") or standalone_question
 
     # 第一轮：route_query 已经决定好了 route/query，无需再调 LLM
     if not steps:
@@ -15,7 +17,11 @@ async def plan_retrieval(state: RAGState) -> RAGState:
             {
                 "round": 1,
                 "action": "initial",
-                "reason": "首轮检索沿用 route_query 决策",
+                "reason": (
+                    "使用历史综合改写、候选对象或原问检索"
+                    if state.get("used_history_fallback")
+                    else "首轮使用独立问句直接检索"
+                ),
                 "route": current_route,
                 "query": current_query,
             }
@@ -24,7 +30,8 @@ async def plan_retrieval(state: RAGState) -> RAGState:
 
     # 后续轮: 由 LLM planner 决定如何重试
     decision = await get_agent_planner().plan(
-        question=state["query"],
+        question=state["question"],
+        standalone_question=standalone_question,
         current_route=current_route,
         current_query=current_query,
         previous_steps=steps,
@@ -38,6 +45,8 @@ async def plan_retrieval(state: RAGState) -> RAGState:
         # 改 query 同时把 route 强制重置为 original: 上一轮可能是 multi_query,
         # 残留的 multi_queries 会让 retrieve 忽略本轮新 query, 必须清干净
         new_query = decision.new_query
+        if not preserves_terms(new_query, required_terms):
+            new_query = standalone_question
         new_route = "original"
         update["query"] = new_query
         update["route"] = new_route
@@ -48,10 +57,17 @@ async def plan_retrieval(state: RAGState) -> RAGState:
         # 真正切换: 调 QueryRewriter 补齐目标路由对应字段, 避免只换标签不换行为
         rewriter = get_query_rewriter()
         result = await rewriter.apply_route(
-            question=state["query"],
+            question=standalone_question,
             route=decision.new_route,
             multi_query_count=settings.multi_query_count,
         )
+        variants = result.multi_queries or [result.query]
+        if not all(preserves_terms(variant, required_terms) for variant in variants):
+            result = await rewriter.apply_route(
+                question=standalone_question,
+                route="original",
+                multi_query_count=settings.multi_query_count,
+            )
         new_route = result.route
         new_query = result.query
         update["route"] = new_route

@@ -20,6 +20,11 @@ class RAGState(TypedDict, total=False):
     # load_context 产出
     chat_history: list[Message]
 
+    # normalize_query 产出，路由和重试均以此为意图基准
+    standalone_question: str
+    required_terms: list[str]
+    used_history_fallback: bool
+
     # route_query 产出
     # rewrite 和 hyde 使用生成的检索文本，其余策略保留原问题。
     query: str
@@ -30,6 +35,7 @@ class RAGState(TypedDict, total=False):
 
     # retrieve 产出
     retrieved_chunks: list[RetrievedChunk]
+    initial_chunks: list[RetrievedChunk]
     # 是否触发拒答（检索不足）。True 时跳过 generate
     refused: bool
 

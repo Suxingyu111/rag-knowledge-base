@@ -1,5 +1,6 @@
+from app.core.config import settings
 from collections.abc import AsyncIterable
-from app.llm.models import get_chat_model
+from app.llm.models import get_chat_model, thinking_options
 from app.llm.prompts import build_answer_messages
 from app.workflows.rag_state import RAGState
 
@@ -16,7 +17,7 @@ async def stream_generate(state: RAGState) -> AsyncIterable[str]:
         chunks=state["retrieved_chunks"],
         history=state.get("chat_history", [])
     )
-    async for chunk in get_chat_model().astream(messages):
+    async for chunk in get_chat_model().astream(messages, config={"run_name": "generate_answer"}, **thinking_options(settings.generate_disable_thinking)):
         text = chunk.content
         if not text:
             continue

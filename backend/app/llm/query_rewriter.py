@@ -4,9 +4,10 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints
 
+from app.core.config import settings
 from app.core.logging import get_logger
 from app.db.models import Message, MessageRole
-from app.llm.models import get_chat_model
+from app.llm.models import get_chat_model, thinking_options
 from app.llm.prompts import (
     build_contextualize_messages,
     build_standalone_question_messages,
@@ -165,6 +166,7 @@ class QueryRewriter:
             r"怎么安装|如何安装|怎么操作|如何操作|有什么区别)[吗呢？?。！!]*",
             re.sub(r"\s+", "", question),
         ) is not None or question.rstrip("？?。！! ").endswith("呢")
+        options = thinking_options(settings.contextualize_disable_thinking)
         for attempt in range(2):
             try:
                 prompt_history = history_text
@@ -176,7 +178,7 @@ class QueryRewriter:
                         "只从较早消息继承仍适用的范围，剔除已经转开的子话题。"
                     )
                 messages = build_contextualize_messages(question=question, history=prompt_history)
-                response = await get_chat_model().ainvoke(messages)
+                response = await get_chat_model().ainvoke(messages, config={"run_name": "contextualize"}, **options)
                 result = ReferenceResolution.model_validate_json(_extract_text(response.content))
             except Exception:
                 logger.exception("上下文改写失败")
@@ -215,7 +217,9 @@ class QueryRewriter:
         # 结构化绑定失败时，仍让模型综合整个历史窗口生成独立问句。
         try:
             messages = build_standalone_question_messages(question=question, history=history_text)
-            response = await get_chat_model().ainvoke(messages)
+            response = await get_chat_model().ainvoke(
+                messages, config={"run_name": "contextualize_fallback"}, **options
+            )
             rewritten = _extract_text(response.content).strip()
             if (
                 rewritten

@@ -307,6 +307,8 @@ class ChatService:
                         answer=state["answer"],
                         chunks=list(state.get("retrieved_chunks", [])),
                     )
+                    if verify_result.corrected_answer is not None:
+                        state["answer"] = verify_result.corrected_answer
                     replacement = None
                     if not verify_result.verified:
                         replacement = REFUSAL_ANSWER
@@ -439,7 +441,9 @@ class ChatService:
                         answer=answer,
                         chunks=list(state.get("retrieved_chunks", [])),
                     )
-                    if not verify_result.verified:
+                    if verify_result.corrected_answer is not None:
+                        answer = state["answer"] = verify_result.corrected_answer
+                    elif not verify_result.verified:
                         # 与 stream_answer 同口径：校验失败覆盖成统一拒答
                         answer = REFUSAL_ANSWER
                         state["answer"] = answer
@@ -528,7 +532,9 @@ class ChatService:
                     answer=answer,
                     chunks=list(state.get("retrieved_chunks", [])),
                 )
-                if not verify_result.verified:
+                if verify_result.corrected_answer is not None:
+                    answer = state["answer"] = verify_result.corrected_answer
+                elif not verify_result.verified:
                     answer = REFUSAL_ANSWER
                     state["answer"] = answer
                     state["refused"] = True

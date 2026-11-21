@@ -70,6 +70,9 @@ class Settings(BaseSettings):
     # 默认与 embedding 同 base_url
     chat_api_key: str = ""
     chat_base_url: str = "https://ws-j9yvjavs76o44pca.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    generate_disable_thinking: bool = True
+    verify_disable_thinking: bool = True
+    contextualize_disable_thinking: bool = True
     chat_model: str = "qwen3.7-flash"
 
     # === 检索与问答 ===

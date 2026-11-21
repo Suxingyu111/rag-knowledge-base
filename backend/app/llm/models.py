@@ -29,3 +29,9 @@ def get_chat_model() -> BaseChatModel:
         streaming=True
     )
     return _chat_model
+
+
+def thinking_options(disabled: bool) -> dict:
+    if disabled and settings.chat_model.lower().startswith("qwen3.7-flash"):
+        return {"extra_body": {"enable_thinking": False}}
+    return {}

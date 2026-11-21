@@ -269,10 +269,10 @@ _VERIFY_ANSWER_SYSTEM = """你是一个 RAG 答案可信度校验员。请判断
 - 出现"未在知识库中找到"等明确拒答文案时直接判 verified=true（拒答本身就是被允许的输出）
 
 判定结果：
-- verified=true：所有关键结论都被支撑
-- verified=false：答非所问、存在编造、引用张冠李戴、或片段里完全没提到的事实
+- verified=true：所有关键结论都被支撑。如果仅有引用错位，逐条找到正确片段，判 true，并输出 citation_ordinals：按正文中每个 [N] 出现的先后顺序列出修正后的整数编号，包括原本正确的编号。例：原文先标 [3] 后标 [3]，只有第二处应引片段4，则返回 [3,4]。
+- verified=false：答非所问、存在编造、或片段里完全没提到的事实
 
-输出**单行 JSON**，键固定为 verified / reason，reason 用一句话说清楚理由（中文）。
+输出**单行 JSON**，包含 verified / reason，仅需纠正引用时额外提供 citation_ordinals，reason 用一句话说清楚理由（中文）。
 示例: {{"verified": false, "reason": "答案提到差旅住宿 800 元，片段中只提到 600 元"}}"""
 
 _VERIFY_ANSWER_HUMAN = """【用户问题】

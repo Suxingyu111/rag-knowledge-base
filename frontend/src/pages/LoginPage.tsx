@@ -23,11 +23,12 @@ export default function LoginPage() {
   return (
     <main className="kb-sign-in" aria-labelledby="kb-login-title">
       <div className="kb-sign-in-brand">
-        <span className="kb-sign-in-mark" aria-hidden="true">知</span>
-        <strong>知源</strong>
+        <img alt="" src="/favicon.svg" width={48} height={48} />
+        <strong>Docrefy</strong>
+        <p>在文档里找到答案</p>
       </div>
       <section className="kb-sign-in-panel">
-        <h1 id="kb-login-title">登录知识库</h1>
+        <h1 id="kb-login-title">登录工作台</h1>
         <Form<LoginRequest> layout="vertical" disabled={mutation.isPending}
           onFinish={(values) => mutation.mutate({ ...values, username: values.username.trim() })}>
           {!mutation.error && sessionNotice && <Alert className="kb-sign-in-error" showIcon type="warning" title={sessionNotice} />}

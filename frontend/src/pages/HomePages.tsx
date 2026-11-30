@@ -45,7 +45,6 @@ interface HealthReading {
 
 interface HealthCheckDefinition {
   key: HealthKey
-  eyebrow: string
   title: string
   description: string
   endpoint: string
@@ -280,7 +279,6 @@ function useHealthCheck(probe: HealthProbe) {
 const HEALTH_CHECKS: readonly HealthCheckDefinition[] = [
   {
     key: 'service',
-    eyebrow: 'LIVENESS / 01',
     title: '后端服务',
     description: 'FastAPI 进程存活，能够正常处理请求。',
     endpoint: '/api/health',
@@ -297,7 +295,6 @@ const HEALTH_CHECKS: readonly HealthCheckDefinition[] = [
   },
   {
     key: 'database',
-    eyebrow: 'DATABASE / 02',
     title: 'PostgreSQL',
     description: '执行 SELECT 1，确认连接串、网络与实例可用。',
     endpoint: '/api/health/database',
@@ -315,7 +312,6 @@ const HEALTH_CHECKS: readonly HealthCheckDefinition[] = [
   },
   {
     key: 'cos',
-    eyebrow: 'STORAGE / 03',
     title: '对象存储 COS',
     description: '调用 ListObjects，验证配置、鉴权与存储桶连通。',
     endpoint: '/api/health/cos',
@@ -339,7 +335,6 @@ const HEALTH_CHECKS: readonly HealthCheckDefinition[] = [
 
 interface CheckCardProps {
   definition: HealthCheckDefinition
-  index: number
   state: HealthCheckState
   onRetry: () => void
 }
@@ -350,7 +345,7 @@ interface CheckCardProps {
  * 只负责展示，不发起请求；请求状态由 `useHealthCheck` 提供，便于复用和
  * 单独测试。加载时用骨架占位，失败时就地展示错误文案、错误码与重试入口。
  */
-function CheckCard({ definition, index, state, onRetry }: CheckCardProps) {
+function CheckCard({ definition, state, onRetry }: CheckCardProps) {
   const titleId = `health-card-${definition.key}-title`
   const isChecking = state.status === 'checking'
 
@@ -361,9 +356,6 @@ function CheckCard({ definition, index, state, onRetry }: CheckCardProps) {
       className={`hp-card is-${state.status}`}
     >
       <div className="hp-card-top">
-        <span className="hp-card-index">
-          {String(index + 1).padStart(2, '0')}
-        </span>
         <span className="hp-status">
           <span aria-hidden="true" className="hp-status-dot" />
           {STATUS_LABELS[state.status]}
@@ -375,7 +367,6 @@ function CheckCard({ definition, index, state, onRetry }: CheckCardProps) {
           {definition.icon}
         </span>
         <div className="hp-card-copy">
-          <span className="hp-card-eyebrow">{definition.eyebrow}</span>
           <h2 id={titleId}>{definition.title}</h2>
           <p>{definition.description}</p>
         </div>
@@ -498,15 +489,7 @@ export function HomePage() {
     <section className="kb-stage hp-stage" aria-labelledby="hp-page-title">
       <header className="hp-head">
         <div className="hp-head-copy">
-          <p className="kb-kicker">
-            <span aria-hidden="true" className="kb-kicker-rule" />
-            SYSTEM HEALTH / 运行状态
-          </p>
-          <h1 id="hp-page-title">
-            三个探针，
-            <br />
-            <em>确认系统在线。</em>
-          </h1>
+          <h1 id="hp-page-title">系统状态</h1>
           <p className="kb-lede">
             从进程、数据库到对象存储，逐一确认依赖是否可用。任一探针失败时，卡片内会给出原因和错误码，其他检查继续完成。
           </p>
@@ -516,7 +499,7 @@ export function HomePage() {
           aria-label="健康检查总览"
           className={`hp-overview is-${summary.status}`}
         >
-          <span className="hp-overview-label">OVERALL</span>
+          <span className="hp-overview-label">检查总览</span>
           <strong className="hp-overview-status">
             <span aria-hidden="true" className="hp-status-dot" />
             {summary.label}
@@ -544,10 +527,9 @@ export function HomePage() {
       </p>
 
       <div className="hp-grid">
-        {cards.map(({ definition, state, refresh }, index) => (
+        {cards.map(({ definition, state, refresh }) => (
           <CheckCard
             definition={definition}
-            index={index}
             key={definition.key}
             onRetry={refresh}
             state={state}
@@ -556,7 +538,6 @@ export function HomePage() {
       </div>
 
       <footer className="kb-stage-note">
-        <span className="kb-note-mark">HEALTH</span>
         <span>
           探针直接请求后端公开端点，不读取业务数据；接口返回 503 时卡片会标记为不可用。
         </span>

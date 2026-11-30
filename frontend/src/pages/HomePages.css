@@ -1,6 +1,6 @@
 /* --------------------------------------------------------------------------
    Home page: health probes
-   Reuses the editorial tokens defined in layouts/BasicLayout.css.
+   Reuses the workspace tokens defined in layouts/BasicLayout.css.
 -------------------------------------------------------------------------- */
 
 .hp-stage {
@@ -26,10 +26,6 @@
   min-width: 0;
 }
 
-.hp-stage .hp-head h1 {
-  max-width: 720px;
-  font-size: clamp(38px, 4.8vw, 62px);
-}
 
 .hp-lede {
   max-width: 590px;
@@ -47,8 +43,8 @@
   background:
     linear-gradient(
       160deg,
-      rgba(251, 248, 240, 0.96),
-      rgba(236, 230, 216, 0.58)
+      var(--kb-paper-raised),
+      var(--kb-paper-soft)
     );
   box-shadow:
     0 20px 44px -40px rgba(34, 42, 33, 0.4),
@@ -56,7 +52,7 @@
 }
 
 .hp-overview-label {
-  color: #6f6a5f;
+  color: var(--kb-muted);
   font-size: 8px;
   font-weight: 700;
   letter-spacing: 0.2em;
@@ -83,7 +79,7 @@
 }
 
 .hp-overview-time {
-  color: #6f6a5f;
+  color: var(--kb-muted);
   font-size: 9px;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.03em;
@@ -120,8 +116,8 @@
   border-radius: 22px;
   background: linear-gradient(
     166deg,
-    rgba(251, 248, 240, 0.98),
-    rgba(247, 242, 232, 0.82)
+    var(--kb-paper-raised),
+    var(--kb-paper)
   );
   box-shadow:
     0 24px 50px -42px rgba(34, 42, 33, 0.42),
@@ -178,18 +174,7 @@
 
 .hp-card-top {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.hp-card-index {
-  color: #7b7467;
-  font-family: var(--kb-display);
-  font-size: 13px;
-  font-style: italic;
-  letter-spacing: 0.08em;
-  line-height: 1.2;
+  justify-content: flex-end;
 }
 
 .hp-status {
@@ -245,14 +230,6 @@
   min-width: 0;
 }
 
-.hp-card-eyebrow {
-  display: block;
-  color: #6f6a5f;
-  font-size: 8.5px;
-  font-weight: 700;
-  letter-spacing: 0.18em;
-  line-height: 1.4;
-}
 
 .hp-card-copy h2 {
   margin: 6px 0 0;
@@ -323,7 +300,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px 15px;
-  color: #6f6a5f;
+  color: var(--kb-muted);
   font-size: 9.5px;
   line-height: 1.5;
 }
@@ -335,7 +312,7 @@
 }
 
 .hp-meta-label {
-  color: #6f6a5f;
+  color: var(--kb-muted);
   letter-spacing: 0.06em;
 }
 
@@ -382,7 +359,7 @@
 }
 
 .hp-card-foot > span {
-  color: #6f6a5f;
+  color: var(--kb-muted);
   font-size: 9px;
   line-height: 1.5;
 }
@@ -414,9 +391,9 @@
   border-radius: 999px;
   background: linear-gradient(
     90deg,
-    rgba(205, 195, 174, 0.24),
-    rgba(251, 248, 240, 0.92),
-    rgba(205, 195, 174, 0.24)
+    var(--kb-paper-soft),
+    var(--kb-paper-raised),
+    var(--kb-paper-soft)
   );
   background-size: 200% 100%;
   animation: hp-shimmer 1.4s linear infinite;
@@ -481,9 +458,6 @@
 }
 
 @media (max-width: 640px) {
-  .hp-stage .hp-head h1 {
-    font-size: clamp(34px, 9.6vw, 46px);
-  }
 
   .hp-grid {
     gap: 13px;

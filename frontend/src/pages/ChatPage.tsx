@@ -1,8 +1,8 @@
-import { ArrowUpOutlined, DesktopOutlined, UserOutlined } from '@ant-design/icons'
+import { ArrowRightOutlined, ArrowUpOutlined, BulbOutlined, FileSearchOutlined, FileTextOutlined, UnorderedListOutlined, UserOutlined } from '@ant-design/icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Input, Space, Spin, Tag, Tooltip, Typography } from 'antd'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { useOutletContext, useSearchParams } from 'react-router-dom'
+import { Link, useOutletContext, useSearchParams } from 'react-router-dom'
 
 import { api, isApiError } from '@/api/client'
 import type { ConversationDetail, MessageRead, QueryRouteRead, VerifyResultRead } from '@/client/types.gen'
@@ -14,19 +14,26 @@ import { useChatStore } from '@/stores/chatStore'
 import { conversationListKey, historyKey } from '@/api/chatQueries'
 
 import type { WorkspaceOutletContext } from '@/layouts/BasicLayout'
+import { ROUTE_PATHS } from '@/routes/paths'
 import './ChatPage.css'
+
+const STARTERS = [
+  { label: '总结文档', icon: <FileTextOutlined />, draft: '请总结《文档名称》的主要内容，并标注出处。' },
+  { label: '查找答案', icon: <FileSearchOutlined />, draft: '关于「主题」，文档中有哪些说明？请引用原文。' },
+  { label: '提取步骤', icon: <UnorderedListOutlined />, draft: '请从《文档名称》中提取操作步骤和注意事项。' },
+]
 
 function MessageBubble({ role, cacheHit, children }: {
   role: MessageRead['role']
   cacheHit?: boolean
   children: ReactNode
 }) {
-  const label = role === 'user' ? '你' : role === 'assistant' ? '知源' : '系统'
+  const label = role === 'user' ? '你' : role === 'assistant' ? 'Docrefy' : '系统'
 
   return (
     <article className={`kb-chat-message kb-chat-message--${role}`} aria-label={label}>
       <span className="kb-chat-avatar" aria-hidden="true">
-        {role === 'user' ? <UserOutlined /> : <DesktopOutlined />}
+        {role === 'user' ? <UserOutlined /> : <img alt="" src="/favicon.svg" width={34} height={34} />}
       </span>
       <div className="kb-chat-bubble">
         <strong className="kb-chat-sender">{label}</strong>
@@ -146,6 +153,7 @@ export function ChatPage() {
   const creating = useChatStore((state) => state.creating)
   const [rateLimitNotice, setRateLimitNotice] = useState<{ accountId: string; message: string }>()
   const messages = useRef<HTMLDivElement>(null)
+  const composer = useRef<React.ComponentRef<typeof Input.TextArea>>(null)
   const followLatest = useRef(true)
   const queryClient = useQueryClient()
   const history = useQuery({
@@ -217,8 +225,10 @@ export function ChatPage() {
     ])
   }
 
+  const showWelcome = !conversationId || (history.isSuccess && !saved.length && !turns?.length)
+
   return (
-    <section className="kb-chat-page" aria-label={history.data?.conversation.title ?? '知识问答'}>
+    <section className={showWelcome ? 'kb-chat-page kb-chat-page--welcome' : 'kb-chat-page'} aria-label={history.data?.conversation.title ?? '知识问答'}>
       <div
         ref={messages}
         aria-label="会话消息"
@@ -228,6 +238,29 @@ export function ChatPage() {
           followLatest.current = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 48
         }}
       >
+        {showWelcome && (
+          <div className="kb-chat-welcome">
+            <div className="kb-chat-hero">
+              <div className="kb-chat-hero-copy">
+                <span className="kb-chat-hero-label"><BulbOutlined /> 知识问答</span>
+                <h1>在文档里找到答案</h1>
+                <p>直接提问，沿着引用回到原文核对。</p>
+                <Link to={ROUTE_PATHS.documents}>浏览文档 <ArrowRightOutlined /></Link>
+              </div>
+              <div className="kb-chat-art" aria-hidden="true">
+                <span /><span /><span><FileSearchOutlined /></span>
+              </div>
+            </div>
+            <div className="kb-chat-starters" aria-label="提问示例">
+              {STARTERS.map(({ label, icon, draft }) => (
+                <Button key={label} icon={icon} onClick={() => {
+                  setQuestion(draft)
+                  composer.current?.focus()
+                }}>{label}</Button>
+              ))}
+            </div>
+          </div>
+        )}
         {conversationId && <>
           {history.isPending && <Spin />}
           {history.isError && (
@@ -291,6 +324,7 @@ export function ChatPage() {
           <Alert type="warning" showIcon title="发送频率受限" description={rateLimitNotice.message} />
         )}
         <Input.TextArea
+          ref={composer}
           aria-label="向知识库提问"
           autoSize={{ minRows: 2, maxRows: 6 }}
           className="kb-question-input"
@@ -303,7 +337,7 @@ export function ChatPage() {
               void handleAsk()
             }
           }}
-          placeholder="向知识库提问"
+          placeholder="输入你想从文档中了解的问题…"
           value={question}
           variant="borderless"
         />

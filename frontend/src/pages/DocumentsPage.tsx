@@ -304,13 +304,16 @@ export function DocumentsPage() {
   return (
     <section className="kb-stage" aria-labelledby="kb-page-title">
       <StageHead
-        eyebrow="DOCUMENTS"
+        actions={admin && (
+          <Button type="primary" icon={<UploadOutlined />} onClick={() => { uploadMutation.reset(); setUploadOpen(true) }}>
+            上传文档
+          </Button>
+        )}
         headline="文档管理"
         description={admin ? '上传资料、设置权限标签和查看处理进度。' : '浏览有权访问的文档和分块。'}
       />
 
       <Flex vertical gap="large">
-        {admin && <div><Button type="primary" icon={<UploadOutlined />} onClick={() => { uploadMutation.reset(); setUploadOpen(true) }}>上传文档</Button></div>}
         {admin && <Modal
           title="上传文档" open={uploadOpen} onCancel={closeUpload} okText="上传"
           confirmLoading={uploadMutation.isPending} okButtonProps={{ disabled: !file || !roleTags.isSuccess }}
@@ -410,7 +413,7 @@ export function DocumentsPage() {
               emptyText: (
                 <Empty
                   image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description={listQuery.isError ? '暂时无法获取文档，请刷新重试' : admin ? '暂无文档，点击上方按钮上传资料' : '暂无可访问的文档'}
+                  description={listQuery.isError ? '暂时无法获取文档，请刷新重试' : admin ? '暂无文档，可通过「上传文档」添加资料' : '暂无可访问的文档'}
                 />
               ),
             }}

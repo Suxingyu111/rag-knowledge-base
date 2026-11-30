@@ -138,7 +138,7 @@ function DocumentDetailContent({ documentId }: { documentId: string }) {
 
   return (
     <section className="kb-stage" aria-labelledby="kb-page-title">
-      <StageHead eyebrow="DOCUMENT DETAIL" headline={document?.name ?? '文档详情'}
+      <StageHead headline={document?.name ?? '文档详情'}
         description="查看元数据、预览原文件，并浏览切分后的正文内容。" />
       <Flex vertical gap="large">
         <Flex justify="space-between" wrap gap="middle">

@@ -50,7 +50,7 @@ export default function RolesPage() {
 
   return (
     <section className="kb-stage">
-      <StageHead eyebrow="ROLES" headline="角色管理" description="为角色分配标签，控制用户可读取和检索的文档。" />
+      <StageHead headline="角色管理" description="为角色分配标签，控制用户可读取和检索的文档。" />
       <Card title="角色列表" extra={<Button type="primary" onClick={() => setCreating(true)}>新建角色</Button>}>
         {roles.error && <Alert showIcon type="error" title="角色列表加载失败" description={roles.error.message}
           action={<Button onClick={() => void roles.refetch()}>重试</Button>} />}

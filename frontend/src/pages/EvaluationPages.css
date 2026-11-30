@@ -1,4 +1,4 @@
-/* 与工作台共用暖色背景，评测内容以表格和等宽数字为主。 */
+/* 与工作台共用主题背景，评测内容以表格和等宽数字为主。 */
 .evaluation-page {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

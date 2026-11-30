@@ -8,13 +8,7 @@
   min-height: 420px;
   padding: clamp(24px, 5vw, 64px) 24px;
   place-items: center;
-  background:
-    radial-gradient(
-      circle at 18% 0%,
-      rgba(214, 228, 190, 0.28),
-      transparent 42%
-    ),
-    linear-gradient(180deg, #f7f3e9, #f3efe5);
+  background: var(--kb-paper);
 }
 
 /* 路由错误会替换整个布局，需要自己撑满视口。 */

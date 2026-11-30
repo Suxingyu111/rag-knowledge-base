@@ -1,50 +1,45 @@
 .kb-sign-in {
-  min-height: 100dvh;
+  height: 100dvh;
+  overflow: auto;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  background: #f4f5f0;
-  color: #172820;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  background: var(--kb-paper-raised);
+  color: var(--kb-text);
 }
 
 .kb-sign-in-brand {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  align-items: center;
-  gap: 18px;
-  background: #132b23;
-  color: #eff5ea;
-  font-family: "Instrument Serif", "Songti SC", serif;
-  font-size: clamp(32px, 5vw, 72px);
-  letter-spacing: .15em;
+  align-items: flex-start;
+  gap: 12px;
+  padding: clamp(24px, 8vw, 128px);
+  background: radial-gradient(ellipse at 90% 85%, #403382, transparent 65%), var(--kb-ink);
+  color: #fff;
 }
 
-.kb-sign-in-mark {
-  display: grid;
-  place-items: center;
-  border: 1px solid #9cac87;
-  border-radius: 50%;
-  width: 1.75em;
-  aspect-ratio: 1;
-  letter-spacing: 0;
+.kb-sign-in-brand::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  content: '';
+  background: repeating-linear-gradient(135deg, transparent 0 24px, #b8aaff25 25px 26px);
+  mask-image: radial-gradient(ellipse at bottom right, #000, transparent 72%);
+  pointer-events: none;
 }
 
-.kb-sign-in-panel {
-  align-self: center;
-  width: min(100% - 48px, 380px);
-  margin: 40px auto;
-}
-
-.kb-sign-in-panel h1 {
-  margin: 0 0 30px;
-  font-family: "Instrument Serif", "Songti SC", serif;
-  font-size: clamp(28px, 4vw, 42px);
-}
-
+.kb-sign-in-brand strong { font-size: clamp(36px, 6vw, 84px); line-height: 1.05; letter-spacing: -0.055em; }
+.kb-sign-in-brand p { margin: 0; color: #d8d4f3; font-size: clamp(14px, 2vw, 21px); }
+.kb-sign-in-panel { align-self: center; width: min(100% - 48px, 380px); margin: 36px auto; }
+.kb-sign-in-panel h1 { margin: 0 0 26px; font-size: clamp(26px, 3vw, 38px); }
 .kb-sign-in-error { margin-bottom: 18px; }
 .kb-auth-loading { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; padding: 24px; }
 
 @media (max-width: 680px) {
-  .kb-sign-in { grid-template-columns: 1fr; grid-template-rows: minmax(140px, 28vh) 1fr; }
-  .kb-sign-in-brand { flex-direction: row; }
+  .kb-sign-in { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .kb-sign-in-brand { min-height: 160px; }
+  .kb-sign-in-brand img { width: 34px; height: 34px; }
 }

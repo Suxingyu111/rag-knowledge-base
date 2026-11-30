@@ -2,7 +2,6 @@ import {
   ApiOutlined,
   BarChartOutlined,
   CloseOutlined,
-  DatabaseOutlined,
   FileTextOutlined,
   MenuFoldOutlined,
   MenuOutlined,
@@ -97,7 +96,7 @@ const NAV_ITEMS: readonly NavItem[] = [
 
 const NAV_ICONS: Record<NavKey, ReactNode> = {
   chat: <MessageOutlined />,
-  'knowledge-base': <DatabaseOutlined />,
+  'knowledge-base': <FileTextOutlined />,
   documents: <FileTextOutlined />,
   evaluations: <BarChartOutlined />,
   health: <ApiOutlined />,
@@ -141,12 +140,6 @@ const menuItems = (collapsed: boolean, admin: boolean): MenuProps['items'] => [
   }] : []),
 ]
 
-const TODAY_LABEL = new Intl.DateTimeFormat('zh-CN', {
-  month: 'long',
-  day: 'numeric',
-  weekday: 'long',
-}).format(new Date())
-
 /** 按路径边界匹配导航项；/documents 及其详情页共用菜单高亮与面包屑标题。 */
 function resolveNavItem(pathname: string): NavItem | undefined {
   return NAV_ITEMS.find(
@@ -175,18 +168,14 @@ function SidebarContent({
       ) : null}
 
       <div className="kb-brand">
-        <span className="kb-mark" aria-hidden="true">
-          <span>知</span>
-        </span>
-        {!collapsed ? (
+        <img className="kb-mark" alt="" src="/favicon.svg" width={36} height={36} />
+        {!collapsed && (
           <span className="kb-brand-copy">
-            <strong>知源</strong>
-            <span>RAG KNOWLEDGE</span>
+            <strong>Docrefy</strong>
+            <span>知识工作台</span>
           </span>
-        ) : null}
+        )}
       </div>
-
-      <div className="kb-sidebar-divider" />
 
       <div className="kb-nav-scroll">
         {!collapsed && <ConversationSidebar onSelect={onSelectConversation} />}
@@ -205,22 +194,6 @@ function SidebarContent({
           selectedKeys={activeKey ? [activeKey] : []}
           theme="dark"
         />
-      </div>
-
-      <div className="kb-sidebar-footer">
-        {!collapsed ? (
-          <div className="kb-connection">
-            <span className="kb-connection-dot" aria-hidden="true" />
-            <div>
-              <strong>知识库未连接</strong>
-              <span>连接后即可开始检索</span>
-            </div>
-          </div>
-        ) : null}
-
-        {!collapsed ? (
-          <p className="kb-version">RAG KNOWLEDGE BASE · V0.1</p>
-        ) : null}
       </div>
     </div>
   )
@@ -331,12 +304,12 @@ export default function BasicLayout() {
           breakpoint="lg"
           className="kb-sider"
           collapsed={collapsed}
-          collapsedWidth={84}
+          collapsedWidth={72}
           onBreakpoint={setIsMobile}
           onCollapse={setCollapsed}
           theme="dark"
           trigger={null}
-          width={272}
+          width={252}
         >
           <SidebarContent
             activeKey={activeKey}
@@ -379,7 +352,7 @@ export default function BasicLayout() {
             />
 
             <nav aria-label="面包屑" className="kb-breadcrumb">
-              <span className="kb-breadcrumb-root">知源</span>
+              <span className="kb-breadcrumb-root">Docrefy</span>
               <span aria-hidden="true" className="kb-breadcrumb-slash">
                 /
               </span>
@@ -388,16 +361,8 @@ export default function BasicLayout() {
           </div>
 
           <div className="kb-header-right">
-            {activeKey !== 'chat' && (
-              <>
-                <span className="kb-date">{TODAY_LABEL}</span>
-                <span className="kb-workspace-pill">
-                  <span aria-hidden="true" className="kb-workspace-dot" />
-                  本地工作区
-                </span>
-              </>
-            )}
             <Button
+              aria-label="新建对话"
               className="kb-new-chat"
               icon={<PlusOutlined />}
               loading={creatingChat}
@@ -417,7 +382,6 @@ export default function BasicLayout() {
         </Header>
 
         <Content className={activeKey === 'chat' ? 'kb-content kb-content--chat' : 'kb-content'} id="kb-main-content">
-          <div className="kb-content-glow" aria-hidden="true" />
           <div className="kb-stage-wrap" key={pathname}>
             <Outlet context={outletContext} />
           </div>
@@ -434,8 +398,7 @@ export default function BasicLayout() {
         size={292}
         styles={{
           body: {
-            background:
-              'radial-gradient(circle at 16% -8%, rgba(214, 228, 190, 0.16), transparent 36%), linear-gradient(170deg, #1a2720 0%, #121b16 58%, #0e1611 100%)',
+            background: 'var(--kb-ink)',
             padding: 0,
           },
         }}

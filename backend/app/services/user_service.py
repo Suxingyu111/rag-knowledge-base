@@ -32,8 +32,7 @@ class UserService:
         display_name = display_name.strip() or username
         if not username:
             raise ValidationError("用户名不能为空")
-        if not password or len(password) < 4:
-            raise ValidationError("密码长度至少 4 位")
+        self._validate_password(password)
         existing = await self.user_repo.get_by_username(username)
         if existing is not None:
             raise ConflictError(f"用户名 {username} 已存在")
@@ -68,13 +67,19 @@ class UserService:
         if status is not None:
             user.status = status
         if password is not None:
-            if len(password) < 4:
-                raise ValidationError("密码长度至少 4 位")
+            self._validate_password(password)
             user.password_hash = hash_password(password)
         await self.session.commit()
-        await self.session.refresh(user, attribute_names=["roles"])
+        # updated_at 由数据库在 UPDATE 时生成，响应序列化前显式加载。
+        await self.session.refresh(user, attribute_names=["updated_at", "roles"])
         return user
 
+    @staticmethod
+    def _validate_password(password: str) -> None:
+        if len(password) < 4:
+            raise ValidationError("密码长度至少 4 位")
+        if len(password.encode("utf-8")) > 72:
+            raise ValidationError("密码的 UTF-8 编码不能超过 72 字节")
 
     async def set_roles(self, user_id: UUID, role_ids: Sequence[UUID]) -> User:
         user = await self.get_user(user_id)

@@ -34,7 +34,7 @@ export default function UsersPage() {
 
   return (
     <section className="kb-stage">
-      <StageHead eyebrow="USERS" headline="用户管理" description="管理账号状态、密码和分配的角色。" />
+      <StageHead headline="用户管理" description="管理账号状态、密码和分配的角色。" />
       <Card title="用户列表" extra={<Button type="primary" onClick={() => setEditor('new')}>新建用户</Button>}>
         {users.error && <Alert showIcon type="error" title="用户列表加载失败" description={users.error.message}
           action={<Button onClick={() => void users.refetch()}>重试</Button>} />}
